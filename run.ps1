@@ -62,20 +62,10 @@ while ($true) {
     $secs = [int]((Get-Date) - $start).TotalSeconds
     Write-LauncherLog "中转站进程退出（退出码 $code，运行了 $secs 秒）"
 
-    # 网页上点了「停止中转站」-> 原地待命，不退出。
-    # 这样之后双击 start.cmd（它会删掉标记）就能自动恢复，不用重新拉起启动器。
+    # 网页或托盘点了「停止」-> 立即退出守护进程，释放当前目录占用（下次双击 Cognita.exe / start.cmd 会重新拉起）
     if (Test-Path $stopMarker) {
-        Write-LauncherLog "已停止（网页上的停止指令）。原地待命中——双击 start.cmd 即可恢复。"
-        $waited = 0
-        while (Test-Path $stopMarker) {
-            Start-Sleep -Seconds 3
-            $waited += 3
-            if ($waited % 60 -eq 0) { Write-LauncherLog "仍在待命（已等待 $([int]($waited/60)) 分钟）" }
-        }
-        Write-LauncherLog "检测到停止标记被清除，重新启动中转站。"
-        $env:RELAY_NO_BROWSER = "1"
-        $fastFails = 0
-        continue
+        Write-LauncherLog "已停止（收到停止指令），退出守护进程以释放目录占用。"
+        break
     }
 
     # 网页上点了「重启」-> 很快退出，属于正常行为，不计入快速失败

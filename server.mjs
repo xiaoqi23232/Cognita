@@ -41,7 +41,7 @@ import { OfficialApi } from "./official.mjs";
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 /** 数据目录（keys/usage/accounts 等）。测试时可用 RELAY_DATA_DIR 指向临时目录，避免污染真实数据 */
 const DATA_DIR = process.env.RELAY_DATA_DIR || path.join(ROOT, "data");
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const GITHUB_REPO = "xiaoqi23232/Cognita";
 
 function compareSemver(a, b) {

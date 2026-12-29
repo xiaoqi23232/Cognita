@@ -408,6 +408,28 @@ internal sealed class MainForm : Form
                 await _http.PostAsync(_runtime.ShutdownUrl, null);
             }
             catch { }
+
+            try
+            {
+                await Task.Delay(250);
+                var stopScript = Path.Combine(_runtime.ProjectRoot, "stop.ps1");
+                if (File.Exists(stopScript))
+                {
+                    using var proc = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{stopScript}\"",
+                        WorkingDirectory = Path.GetTempPath(),
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    });
+                    if (proc != null)
+                    {
+                        await Task.Run(() => proc.WaitForExit(2500));
+                    }
+                }
+            }
+            catch { }
         }
         _allowClose = true;
         Close();
@@ -434,7 +456,7 @@ internal sealed class MainForm : Form
                 _shownTrayTip = true;
                 _trayIcon.ShowBalloonTip(
                     2500,
-                    "OpenCode Go 中转站",
+                    "Cognita",
                     "窗口已最小化到系统托盘，后台中转服务仍在运行。",
                     ToolTipIcon.Info);
             }
@@ -444,6 +466,7 @@ internal sealed class MainForm : Form
     private void OnFormClosed(object? sender, FormClosedEventArgs e)
     {
         _cts.Cancel();
+        try { _webView.Dispose(); } catch { }
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _activateEvent?.Dispose();
