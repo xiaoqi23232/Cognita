@@ -621,6 +621,8 @@ function updateRailTelemetry() {
     if (dEl) dEl.textContent = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")} · ${wk}`;
   }
   const s = state.status;
+  const vEl = document.getElementById("railVerTag");
+  if (vEl && s?.version) vEl.textContent = `v${s.version}`;
   const dot = document.getElementById("railLiveDot");
   const txt = document.getElementById("railLiveTxt");
   const meta = document.getElementById("railLiveMeta");
@@ -698,7 +700,10 @@ function renderNav() {
             <button type="button" class="rail-micro-btn" data-copy="http://127.0.0.1:8787/v1" data-label="已复制 Base URL" title="复制本地中转站 Base URL">📋 接口</button>
             <button type="button" class="rail-micro-btn" data-g01-cmd="skin" title="切换星穹主题色">🎨 换色</button>
           </div>
-          <div class="rail-crest-strip">UNIT // G-01 HUD</div>
+          <div class="rail-ver-bar">
+            <span class="rail-ver-tag" id="railVerTag">v${esc(state.status?.version || "1.0.0")}</span>
+            <button type="button" class="rail-update-btn" id="btnCheckUpdate" data-check-update="1" title="从 GitHub 检查最新版本">↻ 检查更新</button>
+          </div>
         </div>
       `;
     } else {
@@ -882,15 +887,98 @@ function renderTop() {
       s.auth?.ready ? "运行中" : "凭据未就绪"
     } · 已运行 ${dur(s.uptime)}</div>`;
 
-  const inRealm = String(state.view || "").startsWith("tavern") || String(state.view || "").startsWith("cognita");
   $("#topActions").innerHTML = `
-    ${inRealm ? `<button class="btn sm p5-return-top-btn" data-return-home="1" title="返回主界面总览">◀ 返回主页</button>` : ""}
     ${pill}
     <button class="btn sm" id="btnRefresh" title="刷新数据">${icon("refresh", 14)}刷新</button>
     <button class="btn sm" id="btnRestart" ${state.stopped ? "disabled" : ""} title="重启中转站进程">${icon("restart", 14)}重启</button>
     <button class="btn sm danger" id="btnStop" ${state.stopped ? "disabled" : ""} title="停止中转站">${icon("power", 14)}停止</button>
   `;
   updateRailTelemetry();
+}
+
+async function checkAppUpdate(btn) {
+  if (btn && btn.disabled) return;
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "检查中…";
+  }
+  try {
+    const r = await fetch("/api/update/check", { cache: "no-store" });
+    const info = await r.json();
+    if (!info?.ok) {
+      toast(info?.error || "检查更新失败，请稍后重试", "err");
+      showUpdateModal(info || { ok: false, currentVersion: state.status?.version || "1.0.0", error: "无法连接 GitHub", releaseUrl: "https://github.com/xiaoqi23232/Cognita/releases" });
+    } else if (info.hasUpdate) {
+      toast(`发现新版本 v${info.latestVersion}！`, "ok");
+      showUpdateModal(info);
+    } else {
+      toast(`当前已是最新版本 v${info.currentVersion}`, "ok");
+      showUpdateModal(info);
+    }
+  } catch (err) {
+    toast(`检查更新出错：${err?.message || err}`, "err");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml || "↻ 检查更新";
+    }
+  }
+}
+
+function showUpdateModal(info) {
+  const existing = document.getElementById("p5UpdateBackdrop");
+  if (existing) existing.remove();
+  const curV = esc(info.currentVersion || state.status?.version || "1.0.0");
+  const latV = esc(info.latestVersion || curV);
+  const statusBadge = !info.ok
+    ? `<span class="badge bad">检查失败</span>`
+    : info.hasUpdate
+      ? `<span class="badge ok">★ 发现新版本 v${latV}</span>`
+      : `<span class="badge ok">✓ 当前已是最新版本</span>`;
+  const notesHtml = info.releaseNotes
+    ? `<pre class="p5-update-notes">${esc(info.releaseNotes)}</pre>`
+    : "";
+  const assetsHtml = Array.isArray(info.assets) && info.assets.length
+    ? `<div class="p5-update-assets">${info.assets.map((a) => `<a class="btn sm" href="${esc(a.downloadUrl)}" target="_blank" rel="noopener">⬇ ${esc(a.name)}${a.size ? ` (${(a.size / 1048576).toFixed(1)} MB)` : ""}</a>`).join("")}</div>`
+    : "";
+  const errHtml = !info.ok ? `<div class="muted" style="color:#fda4af;font-size:12.5px">${esc(info.error || "无法连接 GitHub")}</div>` : "";
+  const backdrop = document.createElement("div");
+  backdrop.id = "p5UpdateBackdrop";
+  backdrop.className = "p5-update-backdrop";
+  backdrop.innerHTML = `
+    <div class="p5-update-modal" role="dialog" aria-modal="true" aria-label="检查更新">
+      <div class="p5-update-head">
+        <div>
+          <div class="p5-update-kicker">COGNITA // UPDATE CHECK</div>
+          <h3 style="margin:2px 0 0;font-size:18px;color:#fff">版本与更新检查</h3>
+        </div>
+        ${statusBadge}
+      </div>
+      <div class="p5-update-ver-row">
+        <div class="p5-update-ver-box"><span class="muted">当前版本</span><strong>v${curV}</strong></div>
+        <div class="p5-update-ver-arrow">→</div>
+        <div class="p5-update-ver-box"><span class="muted">GitHub 最新</span><strong style="color:${info.hasUpdate ? "#34d399" : "#7dd3fc"}">${info.ok ? `v${latV}` : "—"}</strong></div>
+      </div>
+      ${errHtml}
+      ${notesHtml}
+      ${assetsHtml}
+      <div class="p5-update-foot">
+        <a class="btn pri" href="${esc(info.releaseUrl || "https://github.com/xiaoqi23232/Cognita/releases")}" target="_blank" rel="noopener">↗ 前往 GitHub Releases</a>
+        <button type="button" class="btn" id="p5UpdateCloseBtn">关闭</button>
+      </div>
+    </div>
+  `;
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (ev) => { if (ev.key === "Escape") close(); };
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop || ev.target.closest("#p5UpdateCloseBtn")) close();
+  });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
 }
 
 /* ---------------- 总览 ---------------- */
@@ -3208,6 +3296,9 @@ async function handleClick(e) {
 
   const retHome = e.target.closest("[data-return-home]");
   if (retHome) return go("overview", e);
+
+  const updBtn = e.target.closest("[data-check-update]");
+  if (updBtn) return checkAppUpdate(updBtn);
 
   const enterRealm = e.target.closest("[data-enter-realm]");
   if (enterRealm?.dataset.enterRealm) return go(enterRealm.dataset.enterRealm, e);

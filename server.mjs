@@ -42,6 +42,20 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 /** 数据目录（keys/usage/accounts 等）。测试时可用 RELAY_DATA_DIR 指向临时目录，避免污染真实数据 */
 const DATA_DIR = process.env.RELAY_DATA_DIR || path.join(ROOT, "data");
 const VERSION = "1.0.0";
+const GITHUB_REPO = "xiaoqi23232/Cognita";
+
+function compareSemver(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(/[^0-9]+/).map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "").replace(/^v/i, "").split(/[^0-9]+/).map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* 日志落盘：设置 RELAY_LOG 后，控制台输出同时写入文件（UTF-8）        */
@@ -2829,6 +2843,73 @@ const server = http.createServer(async (req, res) => {
 
       if (p === "/api/status") {
         return sendJson(res, 200, await buildStatus({ includeHiddenAccounts: url.searchParams.get("all") === "1" }));
+      }
+      if (p === "/api/update/check" && req.method === "GET") {
+        const headers = {
+          "User-Agent": `Cognita/${VERSION}`,
+          "Accept": "application/vnd.github+json",
+        };
+        const fallbackUrl = `https://github.com/${GITHUB_REPO}/releases`;
+        try {
+          let r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+            headers,
+            signal: AbortSignal.timeout(10000),
+          });
+          let latestVersion = "";
+          let releaseName = "";
+          let releaseNotes = "";
+          let releaseUrl = fallbackUrl;
+          let publishedAt = "";
+          let assets = [];
+          if (r.ok) {
+            const j = await r.json();
+            latestVersion = String(j.tag_name || j.name || "").replace(/^v/i, "").trim();
+            releaseName = String(j.name || j.tag_name || "");
+            releaseNotes = String(j.body || "").slice(0, 1600);
+            releaseUrl = String(j.html_url || fallbackUrl);
+            publishedAt = String(j.published_at || "");
+            assets = Array.isArray(j.assets)
+              ? j.assets.map((a) => ({ name: String(a.name || ""), size: Number(a.size || 0), downloadUrl: String(a.browser_download_url || "") }))
+              : [];
+          } else if (r.status === 404) {
+            const tr = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/tags?per_page=1`, {
+              headers,
+              signal: AbortSignal.timeout(10000),
+            });
+            if (tr.ok) {
+              const tags = await tr.json();
+              if (Array.isArray(tags) && tags[0]?.name) {
+                latestVersion = String(tags[0].name).replace(/^v/i, "").trim();
+                releaseName = String(tags[0].name);
+                releaseUrl = `https://github.com/${GITHUB_REPO}/releases/tag/${encodeURIComponent(tags[0].name)}`;
+              }
+            }
+          } else {
+            throw new Error(`GitHub API HTTP ${r.status}`);
+          }
+          const resolvedLatest = latestVersion || VERSION;
+          const hasUpdate = compareSemver(resolvedLatest, VERSION) > 0;
+          return sendJson(res, 200, {
+            ok: true,
+            repo: GITHUB_REPO,
+            currentVersion: VERSION,
+            latestVersion: resolvedLatest,
+            hasUpdate,
+            releaseName: releaseName || `v${resolvedLatest}`,
+            releaseNotes,
+            releaseUrl,
+            publishedAt,
+            assets,
+          });
+        } catch (err) {
+          return sendJson(res, 200, {
+            ok: false,
+            repo: GITHUB_REPO,
+            currentVersion: VERSION,
+            error: `检查更新失败：${err?.message || "无法连接 GitHub，请稍后重试"}`,
+            releaseUrl: fallbackUrl,
+          });
+        }
       }
       if (p === "/api/models") {
         // 没有上下文数据时顺手拉一次（不阻塞本次响应）
