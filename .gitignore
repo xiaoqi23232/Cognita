@@ -1,0 +1,24 @@
+# Personal config & secrets
+config.json
+config.json.bak
+.env
+.env.*
+
+# Runtime data, SQLite databases, user chats & logs
+data/
+logs/
+*.log
+*.bak
+probe-*.txt
+
+# Desktop WebView2 build artifacts & browser profile cache
+desktop/bin/
+desktop/obj/
+desktop/app/
+desktop/webview2-data/
+desktop/window-state.json
+
+# Node & OS
+node_modules/
+.DS_Store
+Thumbs.db

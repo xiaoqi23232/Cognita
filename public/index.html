@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenCode Go · G-01 PERSONA HUD</title>
+<link rel="icon" href="/static/favicon.svg" />
+<link rel="stylesheet" href="/static/app.css" />
+<link rel="stylesheet" href="/static/gemini-theme.css?v=g01v62" />
+<link rel="stylesheet" href="/static/gemini-transitions.css?v=g01v62" />
+</head>
+<body class="g01-split-layout p5-hud" data-active-view="overview" data-aura="overview">
+  <!-- Full-Screen G-01 Video Stage & Persona Graphic Backdrop -->
+  <div id="g01FullStage" class="g01-full-stage" aria-hidden="true"></div>
+
+  <div class="backdrop" id="backdrop" style="display:none">
+    <div class="bg-preset" id="bgPreset"></div>
+    <div class="bg-image" id="bgImage"></div>
+    <div class="bg-dim" id="bgDim"></div>
+  </div>
+
+  <!-- Left Slanted Persona Command Rail -->
+  <nav class="rail" id="nav" aria-label="主导航"></nav>
+
+  <!-- Translucent Main Workspace with SOLID High-Contrast Persona Cards -->
+  <main class="shell" id="mainShell">
+    <header class="topbar">
+      <div class="topbar-brand-cluster">
+        <span class="topbar-sigil" aria-hidden="true">★</span>
+        <h1 class="page-title" id="pageTitle">总览</h1>
+        <span class="page-sub" id="pageSub"></span>
+      </div>
+      <div class="spacer"></div>
+      <div class="topbar-actions" id="topActions"></div>
+    </header>
+    <div class="view-stage" id="viewStage">
+      <div class="view" id="view"></div>
+    </div>
+  </main>
+
+  <div id="g01Dock" style="display:none" aria-hidden="true"></div>
+  <div id="toast" class="toast"></div>
+
+  <script src="/static/tavern-engine.js?v=g01v62"></script>
+  <script src="/static/tavern-memory.js?v=g01v62"></script>
+  <script src="/static/tavern-plugins.js?v=g01v62"></script>
+  <script src="/static/tavern.js?v=g01v62"></script>
+  <script src="/static/cognita-graph.js?v=g01v62"></script>
+  <script src="/static/cognita.js?v=g01v63"></script>
+  <script src="/static/app.js?v=g01v62"></script>
+  <script src="/static/g01-page-fx.js?v=g01v62"></script>
+  <script src="/static/g01-video-stage.js?v=g01v62"></script>
+  <script src="/static/g01-stage.js?v=g01v62"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "host": "127.0.0.1",
+  "port": 8787,
+  "clientKey": "",
+  "upstream": {
+    "baseURL": "https://opencode.ai/inference/go/v1",
+    "keys": []
+  }
+}
