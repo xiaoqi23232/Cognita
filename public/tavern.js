@@ -58,7 +58,44 @@
     statusHudOpen: true,
     keepStatusInChat: false,
     statusQuickEdit: false,
+    settingsTab: "api", // api | engines | personas
+    apiSubTab: "", // "" (follows active apiMode) | relay | custom
+    vecStatus: null,
+    vecBusy: false,
+    showAddVecFolder: false,
+    custModelsFetched: [],
+    custProbeBusy: false,
+    custProbeStatus: null,
+    custDraft: null,
+    apiTestState: {},
+    paintBusy: false,
   };
+
+  const TAVERN_PROVIDERS = [
+    { id: "deepseek", label: "DeepSeek 官方", protocol: "openai", baseUrl: "https://api.deepseek.com/v1", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "openai", label: "OpenAI 官方", protocol: "openai", baseUrl: "https://api.openai.com/v1", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "anthropic", label: "Anthropic Claude 官方", protocol: "anthropic", baseUrl: "https://api.anthropic.com/v1", headers: ["x-api-key: <key>", "anthropic-version: 2023-06-01", "Content-Type: application/json"] },
+    { id: "gemini", label: "Google Gemini 官方 (OpenAI 兼容)", protocol: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "openrouter", label: "OpenRouter", protocol: "openai", baseUrl: "https://openrouter.ai/api/v1", headers: ["Authorization: Bearer <key>", "HTTP-Referer: http://127.0.0.1:8787", "X-Title: Cognita Tavern", "Content-Type: application/json"] },
+    { id: "siliconflow", label: "硅基流动 SiliconFlow", protocol: "openai", baseUrl: "https://api.siliconflow.cn/v1", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "zhipu", label: "智谱清言 BigModel", protocol: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "moonshot", label: "月之暗面 Kimi / Moonshot", protocol: "openai", baseUrl: "https://api.moonshot.cn/v1", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "qwen", label: "阿里通义千问 DashScope", protocol: "openai", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "xai", label: "xAI Grok", protocol: "openai", baseUrl: "https://api.x.ai/v1", headers: ["Authorization: Bearer <key>", "Content-Type: application/json"] },
+    { id: "custom_relay", label: "🔌 自定义第三方中转站 (One-API / New-API / 自建反代)", protocol: "openai", baseUrl: "", headers: ["Authorization / x-api-key (按协议自动)", "Accept: text/event-stream, application/json", "User-Agent: Cognita-Tavern/1.0", "+ 自定义附加请求头"] },
+  ];
+
+  const TAVERN_CUSTOM_ROLES = [
+    { key: "main", label: "主对话 (main)", desc: "酒馆核心角色扮演对话与续写" },
+    { key: "status", label: "状态栏同步 (status)", desc: "16 项角色状态栏同步与局部修改" },
+    { key: "summary", label: "片段归档 (summary)", desc: "星忆档案 L0 剧情归档提炼" },
+    { key: "resummary", label: "卷宗压缩 (resummary)", desc: "星忆档案 L1/L2 长程卷宗合并" },
+    { key: "embed", label: "向量嵌入 (embed)", desc: "留空 URL 则继续使用本地 bge-m3" },
+  ];
+
+  function getProviderMeta(id) {
+    return TAVERN_PROVIDERS.find((p) => p.id === id) || TAVERN_PROVIDERS[0];
+  }
 
   function esc(s) {
     return String(s ?? "")
@@ -87,6 +124,13 @@
     const out = { ...cur, ...patch };
     for (const k of ["assistant", "statusHud", "painter", "toolbox", "connection"]) {
       if (patch[k] && typeof patch[k] === "object") out[k] = { ...(cur[k] || {}), ...patch[k] };
+    }
+    if (patch.connection?.customRoles && typeof patch.connection.customRoles === "object") {
+      const mergedRoles = { ...(cur.connection?.customRoles || {}) };
+      for (const [rk, rv] of Object.entries(patch.connection.customRoles)) {
+        if (rv && typeof rv === "object") mergedRoles[rk] = { ...(mergedRoles[rk] || {}), ...rv };
+      }
+      out.connection.customRoles = mergedRoles;
     }
     if (patch.chronicle && typeof patch.chronicle === "object") {
       const cc = cur.chronicle || {};
@@ -190,10 +234,53 @@
     return S.statusDoc;
   }
 
+  function getActiveConnection(role = "main") {
+    const c = S.state?.connection || {};
+    if (c.apiMode === "custom") {
+      const rCfg = c.customRoles?.[role] || {};
+      const mCfg = c.customRoles?.main || {};
+      const prov = c.customProvider || "deepseek";
+      const pm = getProviderMeta(prov);
+      const proto = prov === "custom_relay" ? (c.customProtocol || "openai") : pm.protocol;
+      return {
+        apiMode: "custom",
+        provider: prov,
+        protocol: proto,
+        url: String(rCfg.url || c.customBaseUrl || pm.baseUrl || "").trim(),
+        apiKey: String(rCfg.key || c.customApiKey || "").trim(),
+        model: String(rCfg.model || mCfg.model || c.customModel || "").trim(),
+        customHeaders: String(c.customHeaders || "").trim(),
+        stream: c.stream !== false,
+      };
+    }
+    return {
+      apiMode: "relay",
+      provider: "relay",
+      protocol: "openai",
+      url: "http://127.0.0.1:8787/v1",
+      apiKey: String(c.apiKey || "").trim(),
+      model: c.model || getAvailableModels()[0] || "",
+      customHeaders: "",
+      stream: c.stream !== false,
+    };
+  }
+
   function getActiveModel() {
-    if (S.state?.connection?.model) return S.state.connection.model;
-    const ms = getAvailableModels();
-    return ms[0] || "";
+    return getActiveConnection().model;
+  }
+
+  async function refreshVecStatus(doRender = true) {
+    try {
+      S.vecStatus = await api("/api/tavern/vector-runtime/status");
+      if (doRender) rerender();
+    } catch {}
+    return S.vecStatus;
+  }
+
+  function openSettingsTab(tab = "api") {
+    S.settingsTab = tab || "api";
+    window.__RELAY_BRIDGE__?.navigate?.("tavern_settings");
+    rerender();
   }
 
   function getApiHeaders() {
@@ -444,43 +531,91 @@
      ======================================================================== */
   function viewTavernHome() {
     if (!S.loaded) { ensureLoaded(); return `<div class="empty"><span class="spin"></span> 正在加载酒馆工作室…</div>`; }
-    const mem = S.memoryDoc || { summaries: [], npcs: [], items: [], plans: [] };
+    if (!S.vecStatus) refreshVecStatus(true);
+    const mem = S.memoryDoc || { summaries: [], npcs: [], items: [], plans: [], vectors: [] };
     const ps = computePromptStats();
+    const conn = getActiveConnection();
+    const vs = S.vecStatus || { running: false };
+    const chr = S.state?.chronicle || {};
+    const asst = S.state?.assistant || {};
+    const pnt = S.state?.painter || {};
+    const stHud = S.state?.statusHud || {};
+    const tb = S.state?.toolbox || {};
+
+    const moduleChips = [
+      { label: "向量引擎", on: !!vs.running, sub: vs.running ? "运行中" : "未启动" },
+      { label: "向量召回", on: !!chr.vector?.enabled, sub: chr.vector?.enabled ? "已开启" : "已关闭" },
+      { label: "自动归档", on: chr.autoSummaryEnabled !== false, sub: chr.autoSummaryEnabled !== false ? "已开启" : "已关闭" },
+      { label: "哈基米助手", on: asst.enabled !== false, sub: asst.enabled !== false ? "已开启" : "已关闭" },
+      { label: "自动配图", on: !!pnt.autoIllustrate, sub: pnt.autoIllustrate ? "已开启" : "已关闭" },
+      { label: "状态栏同步", on: stHud.autoSync !== false, sub: stHud.autoSync !== false ? "已开启" : "已关闭" },
+      { label: "失败重试", on: tb.retryOnError !== false, sub: tb.retryOnError !== false ? "已开启" : "已关闭" },
+    ];
+
     return `
-      <div class="tv-home">
-        <div class="card" style="margin-bottom:12px">
-          <div class="tv-bar-wrap" style="justify-content:space-between">
-            <div>
-              <strong style="font-size:17px">🍺 独立酒馆工作室 · 星轨原生模块套件已内置</strong>
-              <div class="muted" style="margin-top:4px;font-size:12.5px">原生内置：预设管理器 · 角色卡与多世界书 · 星忆档案记忆 · 哈基米助手 · 星绘工坊 · 星轨控台</div>
+      <div class="tv-home" style="display:grid;gap:12px">
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;background:linear-gradient(135deg,rgba(15,23,42,0.88),rgba(30,41,59,0.72));border-color:rgba(56,189,248,0.38)">
+          <div style="display:flex;align-items:center;gap:14px;min-width:0;flex:1">
+            <img src="${esc(S.charDoc?.avatar || "/static/favicon.svg")}" alt="" style="width:62px;height:62px;border-radius:10px;object-fit:cover;border:2px solid rgba(56,189,248,0.6);flex-shrink:0" />
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:18px;color:#fff">🍺 独立酒馆工作室</strong>
+                <span class="tv-tag" style="color:#7dd3fc;border-color:rgba(56,189,248,0.45)">当前角色：${esc(S.charDoc?.name || "-")}</span>
+                <span class="tv-tag">预设：${esc(S.presetName || "-")}</span>
+              </div>
+              <div class="tv-bar-wrap" style="margin-top:8px;gap:8px">
+                <button type="button" class="btn sm" data-tv-go-settings="api" style="border-color:rgba(56,189,248,0.4);color:#7dd3fc">
+                  ${conn.apiMode === "custom" ? "🌐 自定义 API" : "⚡ 本机中转站"} · ${esc(conn.model || "未选模型")}
+                </button>
+                <button type="button" class="btn sm" data-tv-go-settings="engines" style="border-color:${vs.running ? "rgba(52,211,153,0.45)" : "rgba(251,191,36,0.4)"};color:${vs.running ? "#34d399" : "#fbbf24"}">
+                  <span class="tv-vec-dot ${vs.running ? "is-on" : "is-off"}"></span>${vs.running ? "向量引擎运行中" : "向量引擎未启动 · 点此启动"}
+                </button>
+              </div>
             </div>
-            <div class="tv-bar-wrap">
-              <button class="btn pri" data-tv-go="tavern_chat">进入聊天 →</button>
-              <button class="btn" data-tv-go="tavern_memory">记忆中枢</button>
+          </div>
+          <div class="tv-bar-wrap" style="gap:8px">
+            <button class="btn pri" data-tv-go="tavern_chat">💬 进入聊天 →</button>
+            <button class="btn" data-tv-go-settings="api">⚙️ 酒馆设置与启动</button>
+            <button class="btn" data-tv-go="tavern_memory">◈ 星忆档案</button>
+          </div>
+        </div>
+
+        <div class="tv-grid-4">
+          <div class="stat" data-tv-go="tavern_presets" style="cursor:pointer"><div class="muted">预设库</div><div class="val">${S.presets.length}</div><div class="muted" style="font-size:11px">${esc(S.presetName || "-")}</div></div>
+          <div class="stat" data-tv-go="tavern_chars" style="cursor:pointer"><div class="muted">角色卡 / 世界书</div><div class="val">${S.characters.length} / ${S.worlds.length}</div><div class="muted" style="font-size:11px">当前: ${esc(S.charDoc?.name || "-")}</div></div>
+          <div class="stat" data-tv-go="tavern_memory" style="cursor:pointer"><div class="muted">星忆档案与向量</div><div class="val">${mem.summaries?.length || 0} 摘 · ${mem.vectors?.length || 0} 向</div><div class="muted" style="font-size:11px">${mem.npcs?.length || 0} 人 · ${mem.items?.length || 0} 物品</div></div>
+          <div class="stat" data-tv-go-settings="engines" style="cursor:pointer"><div class="muted">运行模块 / 正则</div><div class="val">${moduleChips.filter((m) => m.on).length} / ${moduleChips.length}</div><div class="muted" style="font-size:11px">正则 ${(S.state?.regexScripts || []).length} 条 · 点此启停</div></div>
+        </div>
+
+        <div class="card" style="display:grid;gap:10px">
+          ${ps ? `
+            <div>
+              <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:6px">
+                <strong>📊 当前活跃上下文预算（${esc(S.charDoc?.name || "")}）</strong>
+                <span class="tv-tag" style="color:#38bdf8">${ps.stats.totalChars.toLocaleString()} 字 · ~${ps.stats.totalTokens.toLocaleString()} / ${ps.stats.maxContext.toLocaleString()} Tokens (${ps.stats.percent}%)</span>
+              </div>
+              <div class="tv-ctx-bar"><div class="tv-ctx-fill" style="width:${ps.stats.percent}%"></div></div>
+              <div class="tv-bar-wrap" style="margin-top:8px;font-size:12px">
+                <span class="tv-tag">预设 ${ps.stats.sections.preset.chars}字</span>
+                <span class="tv-tag">角色 ${ps.stats.sections.character.chars}字</span>
+                <span class="tv-tag">世界书(${ps.stats.sections.worldInfo.count}) ${ps.stats.sections.worldInfo.chars}字</span>
+                <span class="tv-tag">记忆 ${ps.stats.sections.memory.chars}字</span>
+                <span class="tv-tag">对话(${ps.stats.sections.history.count}楼) ${ps.stats.sections.history.chars}字</span>
+              </div>
+            </div>` : ""}
+          <div style="padding-top:${ps ? "10px" : "0"};border-top:${ps ? "1px solid rgba(56,189,248,0.18)" : "none"}">
+            <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:8px">
+              <strong style="font-size:13px">🚀 模块运行态总览（点击任意标签前往「酒馆设置 → 引擎启动与开关」）</strong>
+              <button type="button" class="btn sm" data-tv-go-settings="engines">管理全部启动项 →</button>
+            </div>
+            <div class="tv-bar-wrap" style="gap:7px">
+              ${moduleChips.map((m) => `
+                <button type="button" class="btn sm" data-tv-go-settings="engines" style="border-color:${m.on ? "rgba(52,211,153,0.45)" : "rgba(148,163,184,0.25)"};color:${m.on ? "#6ee7b7" : "#94a3b8"}">
+                  ${m.on ? "●" : "○"} ${m.label} · ${m.sub}
+                </button>`).join("")}
             </div>
           </div>
         </div>
-        <div class="tv-grid-4" style="margin-bottom:12px">
-          <div class="stat" data-tv-go="tavern_presets" style="cursor:pointer"><div class="muted">预设库</div><div class="val">${S.presets.length}</div><div class="muted" style="font-size:11px">${esc(S.presetName || "-")}</div></div>
-          <div class="stat" data-tv-go="tavern_chars" style="cursor:pointer"><div class="muted">角色卡 / 世界书</div><div class="val">${S.characters.length} / ${S.worlds.length}</div><div class="muted" style="font-size:11px">当前: ${esc(S.charDoc?.name || "-")}</div></div>
-          <div class="stat" data-tv-go="tavern_memory" style="cursor:pointer"><div class="muted">星忆档案记忆</div><div class="val">${mem.summaries.length} 摘 · ${mem.npcs.length} 人</div><div class="muted" style="font-size:11px">${mem.items.length} 物品 · ${mem.plans.length} 悬念</div></div>
-          <div class="stat" data-tv-go="tavern_plugins" style="cursor:pointer"><div class="muted">内置插件 & 正则</div><div class="val">${(S.state?.plugins || []).filter((p) => p.enabled).length} / ${(S.state?.regexScripts || []).length}</div><div class="muted" style="font-size:11px">助手·星绘·星忆·星轨</div></div>
-        </div>
-        ${ps ? `
-          <div class="card">
-            <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:6px">
-              <strong>📊 当前活跃上下文概览（${esc(S.charDoc?.name || "")}）</strong>
-              <span class="tv-tag" style="color:#38bdf8">${ps.stats.totalChars.toLocaleString()} 字 · ~${ps.stats.totalTokens.toLocaleString()} / ${ps.stats.maxContext.toLocaleString()} Tokens (${ps.stats.percent}%)</span>
-            </div>
-            <div class="tv-ctx-bar"><div class="tv-ctx-fill" style="width:${ps.stats.percent}%"></div></div>
-            <div class="tv-bar-wrap" style="margin-top:8px;font-size:12px">
-              <span class="tv-tag">预设 ${ps.stats.sections.preset.chars}字</span>
-              <span class="tv-tag">角色 ${ps.stats.sections.character.chars}字</span>
-              <span class="tv-tag">世界书(${ps.stats.sections.worldInfo.count}) ${ps.stats.sections.worldInfo.chars}字</span>
-              <span class="tv-tag">记忆 ${ps.stats.sections.memory.chars}字</span>
-              <span class="tv-tag">对话(${ps.stats.sections.history.count}楼) ${ps.stats.sections.history.chars}字</span>
-            </div>
-          </div>` : ""}
       </div>
     `;
   }
@@ -808,44 +943,118 @@
   async function runStatusApiUpdate(mode = "patch", instruction = "", silent = false) {
     if (S.statusApiBusy || !S.charDoc) return;
     const cfg = S.state?.statusHud || {};
-    const model = cfg.model || getActiveModel();
-    const key = cfg.apiKey || S.state?.connection?.apiKey || "";
+    const conn = getActiveConnection("status");
+    const model = conn.apiMode === "custom" ? conn.model : (cfg.model || conn.model);
+    const key = conn.apiMode === "custom" ? conn.apiKey : (cfg.apiKey || conn.apiKey || "");
+    const baseUrl = conn.url || "http://127.0.0.1:8787/v1";
     if (!model) {
-      if (!silent) showToast("请先在右侧状态栏或顶栏选择中转站模型", "err");
+      if (!silent) showToast("请先在「酒馆设置 → API 与模型中枢」选择模型", "err");
       return;
     }
     S.statusApiBusy = true;
     if (!silent) rerender();
     try {
       const cur = S.statusDoc || {};
+      const hasDynamic = Array.isArray(cur.sections) && cur.sections.length > 0;
       const recentChat = (S.chatMessages || [])
         .slice(-4)
         .map((m) => `[${m.is_user ? getActivePersona().name : (m.name || S.charDoc.name)}]: ${(m.mes || "").slice(0, 900)}`)
         .join("\n\n");
 
-      const sysPrompt = mode === "patch"
-        ? `你是女神异闻录风格角色状态栏局部修改器。根据用户指令对当前状态 JSON 进行局部修改或新增自定义栏位，未提及的字段不要修改。
+      let sysPrompt = "";
+      let userContent = "";
+
+      if (mode === "generate") {
+        const c = S.charDoc || {};
+        const wbSummary = (S.worldEntries || [])
+          .filter((e) => !e.disable && e.content)
+          .slice(0, 6)
+          .map((e) => `- ${e.comment || (Array.isArray(e.key) ? e.key[0] : "") || "设定"}: ${String(e.content).slice(0, 150)}`)
+          .join("\n")
+          .slice(0, 900);
+        sysPrompt = `你是角色扮演状态栏架构师。请深度阅读角色卡设定与世界观，为该角色量身定制一个贴合题材与人设的实时状态栏（例如：仙侠可含境界/灵石/法宝/道心；赛博可含义体/通缉/信用点；现代恋爱可含时空/穿搭/好感/占有；奇幻冒险可含HP/MP/装备/任务）。
+请严格只输出一个 JSON 对象（无 markdown 外壳，无多余解释）：
+{
+  "subtitle": "简短角色风格副标题 // LIVE HUD",
+  "sections": [
+    {
+      "id": "sec_1",
+      "title": "🌐 区块标题",
+      "layout": "grid2",
+      "fields": [
+        { "key": "字段名", "value": "符合角色开场设定的初始值" }
+      ]
+    },
+    {
+      "id": "sec_2",
+      "title": "♥ 核心数值",
+      "layout": "meters",
+      "fields": [
+        { "key": "数值名", "value": 50, "min": 0, "max": 100, "color": "#f472b6" }
+      ]
+    },
+    {
+      "id": "sec_3",
+      "title": "💭 内心独白",
+      "layout": "quote",
+      "fields": [
+        { "key": "内心独白", "value": "符合开场心境的一句角色独白" }
+      ]
+    }
+  ]
+}
+要求：
+1. 生成 3 到 5 个区块，必须包含至少 1 个 grid2 区块（4-6项简洁短字段）、1 个 meters 数值条区块（2-4项核心数值，color 用合法十六进制如 #f472b6 / #fb7185 / #38bdf8 / #34d399 / #fbbf24 / #a78bfa）、1 个 quote 独白区块。
+2. 所有初始值必须严格贴合角色卡与开场白，简洁传神。`;
+        userContent = `【角色名】：${c.name || "未命名"}
+【标签】：${Array.isArray(c.tags) ? c.tags.join(", ") : ""}
+【角色设定】：
+${String(c.description || "").slice(0, 1400)}
+【性格】：
+${String(c.personality || "").slice(0, 800)}
+【背景场景】：
+${String(c.scenario || "").slice(0, 800)}
+【开场白】：
+${String(c.first_mes || "").slice(0, 800)}
+${wbSummary ? `【关联世界书摘录】：\n${wbSummary}\n` : ""}${recentChat ? `【最新对话】：\n${recentChat.slice(0, 800)}\n` : ""}${instruction ? `【用户额外偏好】：${instruction}` : ""}`;
+      } else if (hasDynamic) {
+        if (mode === "patch") {
+          sysPrompt = `你是动态角色状态栏修改器。根据用户指令修改、新增或删除当前动态状态栏 sections 中的字段。
+严格只输出一个 JSON 对象（无 markdown 外壳）：
+{"updates":[{"sectionId":"区块id","key":"原字段名","value":"新值"}],"addFields":[{"sectionId":"目标区块id","key":"新字段名","value":"值或数字","min":0,"max":100,"color":"#38bdf8"}],"removeFields":[{"sectionId":"区块id","key":"要删的字段名"}]}`;
+          userContent = `【当前动态状态栏 sections】：\n${JSON.stringify(cur.sections)}\n\n【用户修改指令】：\n${instruction}`;
+        } else {
+          sysPrompt = `你是角色状态追踪器。请阅读最新剧情对话与当前动态状态栏 sections，仅输出发生变化的字段更新（未变化的省略）。
+严格只输出 JSON（无 markdown 外壳）：{"updates":[{"sectionId":"区块id","key":"字段名","value":"新值"}]}`;
+          userContent = `【当前动态状态栏 sections】：\n${JSON.stringify(cur.sections)}\n\n【最新剧情对话】：\n${recentChat}`;
+        }
+      } else if (mode === "patch") {
+        sysPrompt = `你是女神异闻录风格角色状态栏局部修改器。根据用户指令对当前状态 JSON 进行局部修改或新增自定义栏位，未提及的字段不要修改。
 可修改的核心字段名：time(时间), location(地点), action(动作), expression(表情), tone(语气), mood(心情), top(上衣), bottom(下衣), underwear(贴身衣物), socks(袜子), shoes(鞋子), accessories(配饰), affection(-100到100整数), yandere(0-100整数), obedience(0-100整数), monologue(内心独白)。
 请严格只输出一个 JSON 对象（无 markdown 外壳）：
-{"patch":{"要修改的核心字段":"新值"},"addFields":[{"key":"新增栏位名","value":"值或0-100数字","type":"text或meter"}],"removeFields":["要删除的自定义栏位名"]}`
-        : `你是角色状态追踪器。请阅读最新对话与当前状态 JSON，仅输出发生变化的字段补丁（无变化可省略）。
+{"patch":{"要修改的核心字段":"新值"},"addFields":[{"key":"新增栏位名","value":"值或0-100数字","type":"text或meter"}],"removeFields":["要删除的自定义栏位名"]}`;
+        userContent = `【当前状态 JSON】：\n${JSON.stringify(cur)}\n\n【用户局部修改/添加指令】：\n${instruction}`;
+      } else {
+        sysPrompt = `你是角色状态追踪器。请阅读最新对话与当前状态 JSON，仅输出发生变化的字段补丁（无变化可省略）。
 核心字段：time, location, action, expression, tone, mood, top, bottom, underwear, socks, shoes, accessories, affection(-100到100), yandere(0-100), obedience(0-100), monologue。
 严格只输出 JSON（无 markdown 外壳）：{"patch":{...}}`;
-
-      const userContent = mode === "patch"
-        ? `【当前状态 JSON】：\n${JSON.stringify(cur)}\n\n【用户局部修改/添加指令】：\n${instruction}`
-        : `【当前状态 JSON】：\n${JSON.stringify(cur)}\n\n【最新剧情对话】：\n${recentChat}`;
+        userContent = `【当前状态 JSON】：\n${JSON.stringify(cur)}\n\n【最新剧情对话】：\n${recentChat}`;
+      }
 
       const r = await fetch("/api/tavern/llm/proxy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          url: "http://127.0.0.1:8787/v1",
+          url: baseUrl,
           key,
+          provider: conn.provider,
+          protocol: conn.protocol,
+          customHeaders: conn.customHeaders,
           payload: {
             model,
             stream: false,
-            temperature: 0.3,
+            temperature: mode === "generate" ? 0.55 : 0.3,
+            max_tokens: mode === "generate" ? 1800 : 900,
             messages: [
               { role: "system", content: sysPrompt },
               { role: "user", content: userContent },
@@ -857,38 +1066,119 @@
       const j = await r.json();
       const raw = (j.choices?.[0]?.message?.content || "").trim();
       const jm = raw.match(/\{[\s\S]*\}/);
-      if (!jm) throw new Error("模型未返回可解析的 JSON 补丁");
+      if (!jm) throw new Error("模型未返回可解析的 JSON");
       const out = JSON.parse(jm[0]);
       const next = { ...cur, customFields: Array.isArray(cur.customFields) ? [...cur.customFields] : [] };
-      if (out.patch && typeof out.patch === "object") {
-        for (const [k, v] of Object.entries(out.patch)) {
-          if (k === "affection") {
-            const num = Number(v);
-            if (Number.isFinite(num)) next.affection = Math.max(-100, Math.min(100, Math.round(num)));
-          } else if (k === "yandere" || k === "obedience") {
-            const num = Number(v);
-            if (Number.isFinite(num)) next[k] = Math.max(0, Math.min(100, Math.round(num)));
-          } else if (v !== undefined && v !== null) {
-            next[k] = String(v);
+
+      if (mode === "generate") {
+        const rawSecs = Array.isArray(out.sections) ? out.sections : [];
+        const palette = ["#f472b6", "#fb7185", "#38bdf8", "#34d399", "#fbbf24", "#a78bfa"];
+        const normalized = rawSecs
+          .filter((s) => s && Array.isArray(s.fields) && s.fields.length)
+          .slice(0, 6)
+          .map((s, si) => {
+            const layout = ["grid2", "meters", "quote"].includes(s.layout) ? s.layout : "grid2";
+            return {
+              id: String(s.id || `sec_${si + 1}`),
+              title: String(s.title || `区块 ${si + 1}`).slice(0, 40),
+              layout,
+              fields: s.fields.filter((f) => f && f.key).slice(0, 10).map((f, fi) => {
+                if (layout === "meters") {
+                  const min = Number.isFinite(Number(f.min)) ? Number(f.min) : 0;
+                  const max = Number.isFinite(Number(f.max)) && Number(f.max) > min ? Number(f.max) : 100;
+                  const rawNum = Number(f.value);
+                  const val = Number.isFinite(rawNum) ? Math.max(min, Math.min(max, Math.round(rawNum))) : Math.round((min + max) / 2);
+                  const color = /^#[0-9a-fA-F]{3,8}$/.test(String(f.color || "")) ? String(f.color) : palette[fi % palette.length];
+                  return { key: String(f.key).slice(0, 24), value: val, min, max, color };
+                }
+                return { key: String(f.key).slice(0, 24), value: String(f.value ?? "-") };
+              }),
+            };
+          })
+          .filter((s) => s.fields.length > 0);
+        if (!normalized.length) throw new Error("生成的区块为空，请重试");
+        next.subtitle = String(out.subtitle || `${S.charDoc.name || "CHARACTER"} // LIVE HUD`).slice(0, 60);
+        next.sections = normalized;
+        next.generatedAt = Date.now();
+        await saveStatusDoc(next);
+        S.statusPatchInput = "";
+        showToast(`✨ 已根据「${S.charDoc.name || "当前角色"}」生成专属状态栏（${normalized.length} 个区块）`, "ok");
+      } else if (hasDynamic) {
+        const secs = cur.sections.map((s) => ({ ...s, fields: (s.fields || []).map((f) => ({ ...f })) }));
+        if (Array.isArray(out.updates)) {
+          for (const u of out.updates) {
+            if (!u?.key) continue;
+            const sec = secs.find((s) => s.id === u.sectionId) || secs.find((s) => s.fields.some((f) => f.key === u.key));
+            if (!sec) continue;
+            const fld = sec.fields.find((f) => f.key === u.key);
+            if (!fld) continue;
+            if (sec.layout === "meters") {
+              const num = Number(u.value);
+              const min = Number(fld.min ?? 0), max = Number(fld.max ?? 100);
+              if (Number.isFinite(num)) fld.value = Math.max(min, Math.min(max, Math.round(num)));
+            } else {
+              fld.value = String(u.value ?? "");
+            }
           }
         }
-      }
-      if (Array.isArray(out.removeFields) && out.removeFields.length) {
-        const remSet = new Set(out.removeFields.map((x) => String(x)));
-        next.customFields = next.customFields.filter((f) => !remSet.has(f.key));
-      }
-      if (Array.isArray(out.addFields)) {
-        for (const f of out.addFields) {
-          if (!f?.key) continue;
-          const ex = next.customFields.find((x) => x.key === f.key);
-          if (ex) { ex.value = String(f.value ?? ""); ex.type = f.type === "meter" ? "meter" : "text"; }
-          else next.customFields.push({ id: `cf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, key: String(f.key), value: String(f.value ?? ""), type: f.type === "meter" ? "meter" : "text" });
+        if (Array.isArray(out.removeFields)) {
+          for (const rItem of out.removeFields) {
+            const sec = secs.find((s) => s.id === rItem.sectionId) || secs.find((s) => s.fields.some((f) => f.key === rItem.key));
+            if (sec) sec.fields = sec.fields.filter((f) => f.key !== rItem.key);
+          }
         }
-      }
-      await saveStatusDoc(next);
-      if (!silent) {
-        S.statusPatchInput = "";
-        showToast(mode === "patch" ? "已通过中转站 API 局部更新状态栏" : "已按最新剧情同步角色状态栏", "ok");
+        if (Array.isArray(out.addFields)) {
+          for (const aItem of out.addFields) {
+            if (!aItem?.key) continue;
+            const sec = secs.find((s) => s.id === aItem.sectionId) || secs[0];
+            if (!sec) continue;
+            const ex = sec.fields.find((f) => f.key === aItem.key);
+            if (ex) {
+              ex.value = sec.layout === "meters" ? Number(aItem.value || 0) : String(aItem.value ?? "");
+            } else {
+              sec.fields.push(sec.layout === "meters"
+                ? { key: String(aItem.key), value: Number(aItem.value || 50), min: Number(aItem.min ?? 0), max: Number(aItem.max ?? 100), color: String(aItem.color || "#38bdf8") }
+                : { key: String(aItem.key), value: String(aItem.value ?? "") });
+            }
+          }
+        }
+        next.sections = secs;
+        await saveStatusDoc(next);
+        if (!silent) {
+          S.statusPatchInput = "";
+          showToast(mode === "patch" ? "已按指令更新专属状态栏" : "已按最新剧情同步专属状态栏", "ok");
+        }
+      } else {
+        if (out.patch && typeof out.patch === "object") {
+          for (const [k, v] of Object.entries(out.patch)) {
+            if (k === "affection") {
+              const num = Number(v);
+              if (Number.isFinite(num)) next.affection = Math.max(-100, Math.min(100, Math.round(num)));
+            } else if (k === "yandere" || k === "obedience") {
+              const num = Number(v);
+              if (Number.isFinite(num)) next[k] = Math.max(0, Math.min(100, Math.round(num)));
+            } else if (v !== undefined && v !== null) {
+              next[k] = String(v);
+            }
+          }
+        }
+        if (Array.isArray(out.removeFields) && out.removeFields.length) {
+          const remSet = new Set(out.removeFields.map((x) => String(x)));
+          next.customFields = next.customFields.filter((f) => !remSet.has(f.key));
+        }
+        if (Array.isArray(out.addFields)) {
+          for (const f of out.addFields) {
+            if (!f?.key) continue;
+            const ex = next.customFields.find((x) => x.key === f.key);
+            if (ex) { ex.value = String(f.value ?? ""); ex.type = f.type === "meter" ? "meter" : "text"; }
+            else next.customFields.push({ id: `cf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, key: String(f.key), value: String(f.value ?? ""), type: f.type === "meter" ? "meter" : "text" });
+          }
+        }
+        await saveStatusDoc(next);
+        if (!silent) {
+          S.statusPatchInput = "";
+          showToast(mode === "patch" ? "已按指令局部更新状态栏" : "已按最新剧情同步角色状态栏", "ok");
+        }
       }
     } catch (e) {
       if (!silent) showToast("状态栏 API 更新失败：" + e.message, "err");
@@ -908,12 +1198,49 @@
     const yan = Math.max(0, Math.min(100, Number(st.yandere ?? 88)));
     const obe = Math.max(0, Math.min(100, Number(st.obedience ?? 70)));
     const customFields = Array.isArray(st.customFields) ? st.customFields : [];
+    const hasDynamic = Array.isArray(st.sections) && st.sections.length > 0;
+
+    const renderDynamicSections = () => st.sections.map((sec) => {
+      if (sec.layout === "meters") {
+        return `
+          <div class="tv-sh-section">
+            <div class="tv-sh-sec-lbl"><span>${esc(sec.title)}</span></div>
+            ${(sec.fields || []).map((f, fi) => {
+              const min = Number(f.min ?? 0);
+              const max = Number(f.max ?? 100);
+              const val = Number(f.value ?? 0);
+              const pct = Math.max(0, Math.min(100, ((val - min) / Math.max(1, max - min)) * 100));
+              const col = esc(f.color || "#38bdf8");
+              return `
+                <div class="tv-sh-meter-row" style="${fi === sec.fields.length - 1 ? "margin-bottom:0" : ""}">
+                  <div class="tv-sh-meter-head"><span>${esc(f.key)}</span><span style="color:${col}">${val} / ${max}</span></div>
+                  <div class="tv-sh-meter-track"><div class="tv-sh-meter-fill" style="width:${pct.toFixed(1)}%;background:${col}"></div></div>
+                </div>`;
+            }).join("")}
+          </div>`;
+      }
+      if (sec.layout === "quote") {
+        return `
+          <div class="tv-sh-section">
+            <div class="tv-sh-sec-lbl"><span>${esc(sec.title)}</span></div>
+            ${(sec.fields || []).map((f) => `<div class="tv-sh-monologue" style="margin-bottom:4px">「${esc(f.value || "……")}」</div>`).join("")}
+          </div>`;
+      }
+      return `
+        <div class="tv-sh-section">
+          <div class="tv-sh-sec-lbl"><span>${esc(sec.title)}</span></div>
+          <div class="tv-sh-grid-2">
+            ${(sec.fields || []).map((f) => `<div class="tv-sh-tile"><span class="tv-sh-tile-k">${esc(f.key)}</span><span class="tv-sh-tile-v">${esc(f.value ?? "-")}</span></div>`).join("")}
+          </div>
+        </div>`;
+    }).join("");
 
     return `
       <aside class="card tv-status-hud" id="tvRightStatusHud">
         <div class="tv-sh-header">
           <span class="tv-sh-title">★ STATUS // 角色状态栏</span>
           <div style="display:flex;gap:4px">
+            ${hasDynamic ? `<button class="btn" style="padding:1px 6px;font-size:10.5px" id="tvStResetSchema" title="恢复默认 16 项状态栏模板">↺ 默认</button>` : ""}
             <button class="btn" style="padding:1px 7px;font-size:11px" id="tvShQuickEdit">${S.statusQuickEdit ? "完成" : "✏️ 编辑"}</button>
           </div>
         </div>
@@ -922,16 +1249,28 @@
           <img src="${esc(c?.avatar || "/static/favicon.svg")}" alt="" />
           <div style="min-width:0;flex:1">
             <div style="font-weight:900;font-size:16px;color:#ffffff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c?.name || "苏皖")}</div>
-            <div class="muted" style="font-size:11px;margin-top:2px">PERSONA CONFIDANT // LIVE HUD</div>
+            <div class="muted" style="font-size:11px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(st.subtitle || "PERSONA CONFIDANT // LIVE HUD")}</div>
             <div style="display:flex;gap:8px;margin-top:5px">
-              <label class="tv-chk" style="font-size:11px" title="每次 AI 回复后自动调用中转站 API 同步本状态栏">
+              <label class="tv-chk" style="font-size:11px" title="每次 AI 回复后自动调用 API 同步本状态栏">
                 <input type="checkbox" id="tvStatusAutoSync" ${cfg.autoSync !== false ? "checked" : ""} /> 回复后自动同步
               </label>
             </div>
           </div>
         </div>
 
-        ${S.statusQuickEdit ? `
+        ${S.statusQuickEdit ? (hasDynamic ? `
+          <div class="tv-sh-section" style="display:grid;gap:6px">
+            <div class="tv-sh-sec-lbl">✏️ 手动修改专属状态栏</div>
+            ${st.sections.map((sec, si) => `
+              <div style="font-size:11px;color:#7dd3fc;font-weight:700;margin-top:2px">${esc(sec.title)}</div>
+              <div class="${sec.layout === "quote" ? "" : "tv-grid-2"}" style="display:grid;gap:5px">
+                ${(sec.fields || []).map((f, fi) => sec.layout === "quote"
+                  ? `<textarea class="tv-textarea" style="min-height:48px" data-dyn-s="${si}" data-dyn-f="${fi}" placeholder="${esc(f.key)}">${esc(f.value ?? "")}</textarea>`
+                  : `<label class="tv-field"><span>${esc(f.key)}</span><input class="tv-input" type="${sec.layout === "meters" ? "number" : "text"}" data-dyn-s="${si}" data-dyn-f="${fi}" value="${esc(f.value ?? "")}" /></label>`
+                ).join("")}
+              </div>`).join("")}
+            <button class="btn pri" id="tvShSaveDynQuick">💾 保存全部状态</button>
+          </div>` : `
           <div class="tv-sh-section" style="display:grid;gap:5px">
             <div class="tv-sh-sec-lbl">✏️ 手动修改 16 项状态</div>
             <div class="tv-grid-2">
@@ -955,8 +1294,9 @@
             </div>
             <textarea id="tvSeMono" class="tv-textarea" style="min-height:54px" placeholder="内心独白">${esc(st.monologue || "")}</textarea>
             <button class="btn pri" id="tvShSaveQuick">💾 保存全部状态</button>
-          </div>` : ""}
+          </div>`) : ""}
 
+        ${hasDynamic ? renderDynamicSections() : `
         <!-- 1. 时空与神态 (6 Fields) -->
         <div class="tv-sh-section">
           <div class="tv-sh-sec-lbl"><span>🌐 SCENE // 时空与神态</span></div>
@@ -1004,7 +1344,7 @@
         <div class="tv-sh-section">
           <div class="tv-sh-sec-lbl"><span>💭 INNER MONOLOGUE // 内心独白</span></div>
           <div class="tv-sh-monologue">「${esc(st.monologue || "……")}」</div>
-        </div>
+        </div>`}
 
         <!-- 5. 自定义扩展栏位 -->
         <div class="tv-sh-section">
@@ -1041,23 +1381,18 @@
             </div>`).join("") || `<div class="muted" style="font-size:11px">暂无自定义栏位，可点右上「➕ 新增栏位」或下方用 API 添加。</div>`}
         </div>
 
-        <!-- 6. 中转站 API 局部修改 / 添加内容 -->
+        <!-- 6. 状态栏生成器（按角色卡一键生成专属状态栏 + 局部修改/剧情同步） -->
         <div class="tv-sh-api-box">
-          <div class="tv-sh-sec-lbl" style="margin-bottom:2px"><span>⚡ RELAY API // 局部修改与添加</span></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">
-            <select id="tvStApiKey" class="tv-input" style="font-size:11px;padding:3px 22px 3px 6px" title="选择中转站密钥">
-              <option value="">默认密钥</option>
-              ${S.localKeys.map((k) => `<option value="${esc(k.key)}" ${cfg.apiKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
-            </select>
-            <select id="tvStApiModel" class="tv-input" style="font-size:11px;padding:3px 22px 3px 6px" title="选择中转站模型">
-              <option value="">跟随聊天模型</option>
-              ${models.map((m) => `<option value="${esc(m)}" ${cfg.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-            </select>
+          <div class="tv-sh-sec-lbl" style="margin-bottom:2px;display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span style="white-space:nowrap">✨ 状态栏生成器</span>
+            <button type="button" class="btn" style="padding:1px 6px;font-size:10px;flex-shrink:0" data-tv-go-settings="api">⚙ 模型设置</button>
           </div>
-          <input id="tvStPatchInput" class="tv-input" value="${esc(S.statusPatchInput)}" placeholder="局部修改/添加：如把上衣改成黑风衣，病娇+15，新增警戒度40…" />
+          <div class="muted" style="font-size:10.5px;margin-bottom:3px">模型：${esc(cfg.model || getActiveModel() || "未指定")} · ${hasDynamic ? `专属模板 (${st.sections.length}区)` : "默认模板"}</div>
+          <textarea id="tvStGenInput" class="tv-textarea" rows="3" style="min-height:68px;max-height:260px;resize:vertical;font-size:12px;line-height:1.45" placeholder="生成偏好或修改指令（可拖拽右下角拉伸）：&#10;如 仙侠修为+灵石 / 赛博义体 / 或直接输入局部修改指令（Ctrl+Enter 执行修改）…">${esc(S.statusPatchInput)}</textarea>
+          <button class="btn pri" style="width:100%;padding:5px 8px;font-size:11.5px" id="tvStGenerateBtn" ${S.statusApiBusy ? "disabled" : ""}>${S.statusApiBusy ? "正在生成状态栏…" : "✨ 根据角色卡生成专属状态栏"}</button>
           <div style="display:flex;gap:5px">
-            <button class="btn pri" style="flex:1;padding:4px 8px;font-size:11.5px" id="tvStRunPatch" ${S.statusApiBusy ? "disabled" : ""}>${S.statusApiBusy ? "处理中…" : "✨ API 局部修改/添加"}</button>
-            <button class="btn" style="padding:4px 8px;font-size:11.5px" id="tvStSyncFromChat" ${S.statusApiBusy ? "disabled" : ""}>🔄 按剧情同步</button>
+            <button class="btn" style="flex:1;padding:4px 8px;font-size:11px" id="tvStRunPatch" ${S.statusApiBusy ? "disabled" : ""}>✏️ 指令修改</button>
+            <button class="btn" style="flex:1;padding:4px 8px;font-size:11px" id="tvStSyncFromChat" ${S.statusApiBusy ? "disabled" : ""}>🔄 按剧情同步</button>
           </div>
         </div>
       </aside>
@@ -1267,58 +1602,471 @@
   }
 
   /* ========================================================================
-     5. 酒馆设置 (tavern_settings) — 纯独立工作室配置（去连接器化）
+     5. 酒馆设置 (tavern_settings) — 统一 API 中枢 + 引擎启动与开关 + 用户人设
      ======================================================================== */
   function viewTavernSettings() {
     if (!S.loaded) { ensureLoaded(); return `<div class="empty"><span class="spin"></span> 正在加载酒馆设置…</div>`; }
+    if (!S.vecStatus) refreshVecStatus(true);
     const conn = S.state?.connection || {};
+    const activeApiMode = conn.apiMode === "custom" ? "custom" : "relay";
+    const shownApiTab = S.apiSubTab || activeApiMode;
     const personas = S.state?.personas || [];
     const models = optionListWithSaved(getAvailableModels(), conn.model);
+    const stHud = S.state?.statusHud || {};
+    const chr = S.state?.chronicle || {};
+    const channels = chr.channels || [];
+    const asgn = chr.assignments || {};
+    const vec = chr.vector || {};
+    const emb = vec.embedding || {};
+    const rrk = vec.rerank || {};
+    const qw = vec.queryRewrite || {};
+    const pnt = S.state?.painter || {};
+    const pChan = pnt.channel || "openai";
+    const pAsp = pnt.aspectMode || "auto";
+    const asst = S.state?.assistant || {};
+    const tb = S.state?.toolbox || {};
+    const vs = S.vecStatus || { running: false, host: "http://127.0.0.1:11434", models: [], activeFolder: vec.activeRuntimeFolder || "surfcore", folders: vec.runtimeFolders || [] };
+    const folders = vs.folders || vec.runtimeFolders || [];
+    const activeFolderObj = folders.find((f) => f.id === vs.activeFolder) || folders[0];
+    const memVecCount = S.memoryDoc?.vectors?.length || 0;
+    const curTab = S.settingsTab || "api";
+
     return `
-      <div class="tv-split-2">
-        <div class="card">
-          <strong>⚙️ 生成与模型设置</strong>
-          <div style="display:grid;gap:10px;margin-top:10px">
-            <label class="tv-field"><span>默认对话模型</span>
-              <select id="tvSetModel" class="tv-input">
-                <option value="">自动使用首个可用模型</option>
-                ${models.map((m) => `<option value="${esc(m)}" ${conn.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-              </select>
-            </label>
-            <label class="tv-field"><span>访问密钥（可直接选取本机虚拟密钥或手动填写）</span>
-              <div style="display:flex;gap:6px">
-                <select id="tvSetPickKey" class="tv-input" style="max-width:170px">
-                  <option value="">快捷选本机密钥…</option>
-                  ${S.localKeys.map((k) => `<option value="${esc(k.key)}">${esc(k.label)}</option>`).join("")}
-                </select>
-                <input id="tvSetKey" class="tv-input" type="password" style="flex:1" value="${esc(conn.apiKey || "")}" placeholder="sk-...（未开启校验可留空）" />
-              </div>
-            </label>
-            <label class="tv-chk"><input type="checkbox" id="tvSetStream" ${conn.stream !== false ? "checked" : ""} /> 启用 SSE 流式实时输出</label>
-            <button class="btn pri" id="tvSetSaveConn" style="width:fit-content">保存生成设置</button>
+      <div style="display:grid;gap:12px">
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px">
+          <div>
+            <strong style="font-size:15.5px">⚙️ 酒馆总控中心（全部 API · 引擎启动 · 用户人设）</strong>
+            <div class="muted" style="font-size:11.5px;margin-top:2px">酒馆所有对话 / 状态栏 / 记忆归档 / 向量嵌入 / 生图 API 与引擎启动开关统一收口于此。</div>
+          </div>
+          <div class="tv-subtabs">
+            <button type="button" class="btn ${curTab === "api" ? "pri" : ""}" data-tv-settab="api">🔌 全部 API 与模型中枢</button>
+            <button type="button" class="btn ${curTab === "engines" ? "pri" : ""}" data-tv-settab="engines">🚀 引擎启动与模块开关</button>
+            <button type="button" class="btn ${curTab === "personas" ? "pri" : ""}" data-tv-settab="personas">👤 用户人设 (${personas.length})</button>
           </div>
         </div>
 
-        <div class="card">
-          <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:8px">
-            <strong>👤 用户人设 (Personas · ${personas.length})</strong>
-            <button class="btn pri" id="tvAddPersona">+ 新增人设</button>
-          </div>
-          <div style="display:grid;gap:8px;max-height:58vh;overflow-y:auto">
-            ${personas.map((p, idx) => `
-              <div class="tv-ledger-item">
-                <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:6px">
-                  <div class="tv-bar-wrap">
-                    <label class="tv-chk"><input type="radio" name="tvDefPersona" data-p-def="${esc(p.id)}" ${S.state?.activePersonaId === p.id ? "checked" : ""} /> 默认</label>
-                    <input class="tv-input" style="width:140px;font-weight:700" data-p-name="${idx}" value="${esc(p.name)}" />
-                  </div>
-                  ${personas.length > 1 ? `<button class="btn" style="padding:2px 8px;color:#fda4af" data-p-del="${idx}">删</button>` : ""}
+        ${curTab === "api" ? `
+          <div style="display:grid;gap:12px">
+            <!-- 顶层 API 模式切换栏（与养鱼一致：本机中转站 API / 自定义外部 API 两页独立） -->
+            <div class="card" style="display:grid;gap:12px">
+              <div class="tv-bar-wrap" style="justify-content:space-between;align-items:center;border-bottom:1px solid rgba(56,189,248,0.22);padding-bottom:10px">
+                <div style="display:grid;gap:3px">
+                  <strong style="font-size:15px">🔌 酒馆 API 与模型中枢（所有 API 统一在此管理）</strong>
+                  <div class="muted" style="font-size:11.5px">可在「本机中转站 API」与「自定义外部 API」两套独立配置页间自由切换，互不覆盖。</div>
                 </div>
-                <textarea class="tv-textarea" style="min-height:60px" data-p-desc="${idx}" placeholder="用户人设背景描述…">${esc(p.description || "")}</textarea>
-              </div>`).join("")}
-            <button class="btn pri" id="tvSavePersonas" style="width:fit-content">💾 保存全部人设</button>
+                <div class="tv-bar-wrap" style="gap:8px">
+                  <div class="tv-subtabs">
+                    <button type="button" class="btn ${shownApiTab === "relay" ? "pri" : ""}" data-tv-apitab="relay">⚡ 本机中转站 API${activeApiMode === "relay" ? " ● 生效中" : ""}</button>
+                    <button type="button" class="btn ${shownApiTab === "custom" ? "pri" : ""}" data-tv-apitab="custom">🌐 自定义外部 API${activeApiMode === "custom" ? " ● 生效中" : ""}</button>
+                  </div>
+                  ${shownApiTab !== activeApiMode
+                    ? `<button type="button" class="btn pri" id="tvActivateApiMode" data-tv-targetmode="${shownApiTab}">✅ 切换并启用${shownApiTab === "custom" ? "自定义 API" : "本机中转站"}</button>`
+                    : `<span class="tv-tag" style="color:#34d399;border-color:rgba(52,211,153,0.45)">✓ 当前酒馆正使用此通道</span>`}
+                </div>
+              </div>
+
+              ${shownApiTab === "relay" ? `
+                <!-- ============ PAGE A: 本机中转站 API ============ -->
+                <div style="display:grid;gap:8px">
+                  <div class="tv-bar-wrap" style="justify-content:space-between">
+                    <span class="muted" style="font-size:12px">直连本软件内置 OpenCode Go 中转站（<code>http://127.0.0.1:8787/v1</code>）· 选中即自动保存：</span>
+                    <label class="tv-chk" style="font-size:12px"><input type="checkbox" id="tvSetStream" ${conn.stream !== false ? "checked" : ""} /> 启用 SSE 流式实时输出</label>
+                  </div>
+
+                  <!-- 1. 主对话 -->
+                  <div class="tv-ledger-item" style="display:grid;gap:4px">
+                    <div style="display:grid;grid-template-columns:165px 1fr 1fr auto;gap:8px;align-items:center">
+                      <div><strong>💬 主对话 (main)</strong><div class="muted" style="font-size:11px">酒馆核心角色扮演对话</div></div>
+                      <select id="tvSetPickKey" class="tv-input" title="选择中转站密钥">
+                        <option value="">默认密钥（自动鉴权）</option>
+                        ${S.localKeys.map((k) => `<option value="${esc(k.key)}" ${conn.apiKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                      </select>
+                      <select id="tvSetModel" class="tv-input" title="选择中转站模型">
+                        <option value="">自动使用首个可用模型</option>
+                        ${models.map((m) => `<option value="${esc(m)}" ${conn.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                      </select>
+                      <button type="button" class="btn sm" id="tvTestMainBtn" ${S.apiTestState.main?.busy ? "disabled" : ""}>${S.apiTestState.main?.busy ? "测试中…" : "🧪 测试"}</button>
+                    </div>
+                    ${S.apiTestState.main?.msg ? `<div style="font-size:11px;padding-left:173px;color:${S.apiTestState.main.ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState.main.msg)}</div>` : ""}
+                  </div>
+
+                  <!-- 2. 状态栏同步 -->
+                  <div class="tv-ledger-item" style="display:grid;gap:4px">
+                    <div style="display:grid;grid-template-columns:165px 1fr 1fr auto;gap:8px;align-items:center">
+                      <div><strong>📊 状态栏同步 (status)</strong><div class="muted" style="font-size:11px">16项角色状态栏同步与局部修改</div></div>
+                      <select id="tvSetStKey" class="tv-input">
+                        <option value="">跟随主对话密钥</option>
+                        ${S.localKeys.map((k) => `<option value="${esc(k.key)}" ${stHud.apiKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                      </select>
+                      <select id="tvSetStModel" class="tv-input">
+                        <option value="">跟随主对话模型</option>
+                        ${optionListWithSaved(getAvailableModels(), stHud.model).map((m) => `<option value="${esc(m)}" ${stHud.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                      </select>
+                      <button type="button" class="btn sm" id="tvTestStBtn" ${S.apiTestState.status?.busy ? "disabled" : ""}>${S.apiTestState.status?.busy ? "测试中…" : "🧪 测试"}</button>
+                    </div>
+                    ${S.apiTestState.status?.msg ? `<div style="font-size:11px;padding-left:173px;color:${S.apiTestState.status.ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState.status.msg)}</div>` : ""}
+                  </div>
+
+                  <!-- 3. 片段归档 -->
+                  <div class="tv-ledger-item" style="display:grid;gap:4px">
+                    <div style="display:grid;grid-template-columns:165px 1fr 1fr auto;gap:8px;align-items:center">
+                      <div><strong>◈ 片段归档 (summary)</strong><div class="muted" style="font-size:11px">星忆档案 L0 剧情自动提炼</div></div>
+                      <select id="tvChrSumKey" class="tv-input">
+                        <option value="">跟随主对话密钥</option>
+                        ${S.localKeys.map((k) => `<option value="${esc(k.key)}" ${asgn.summaryKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                      </select>
+                      <select id="tvChrSumMod" class="tv-input">
+                        <option value="">跟随主对话模型</option>
+                        ${optionListWithSaved(getAvailableModels(), asgn.summaryModel).map((m) => `<option value="${esc(m)}" ${asgn.summaryModel === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                      </select>
+                      <button type="button" class="btn sm" data-tv-rtest="summary" ${S.apiTestState["r:summary"]?.busy ? "disabled" : ""}>${S.apiTestState["r:summary"]?.busy ? "测试中…" : "🧪 测试"}</button>
+                    </div>
+                    ${S.apiTestState["r:summary"]?.msg ? `<div style="font-size:11px;padding-left:173px;color:${S.apiTestState["r:summary"].ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState["r:summary"].msg)}</div>` : ""}
+                  </div>
+
+                  <!-- 4. 卷宗压缩 -->
+                  <div class="tv-ledger-item" style="display:grid;gap:4px">
+                    <div style="display:grid;grid-template-columns:165px 1fr 1fr auto;gap:8px;align-items:center">
+                      <div><strong>📚 卷宗压缩 (resummary)</strong><div class="muted" style="font-size:11px">星忆档案 L1/L2 长程卷宗合并</div></div>
+                      <select id="tvChrResumKey" class="tv-input">
+                        <option value="">跟随主对话密钥</option>
+                        ${S.localKeys.map((k) => `<option value="${esc(k.key)}" ${asgn.resummaryKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                      </select>
+                      <select id="tvChrResumMod" class="tv-input">
+                        <option value="">跟随主对话模型</option>
+                        ${optionListWithSaved(getAvailableModels(), asgn.resummaryModel).map((m) => `<option value="${esc(m)}" ${asgn.resummaryModel === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                      </select>
+                      <button type="button" class="btn sm" data-tv-rtest="resummary" ${S.apiTestState["r:resummary"]?.busy ? "disabled" : ""}>${S.apiTestState["r:resummary"]?.busy ? "测试中…" : "🧪 测试"}</button>
+                    </div>
+                    ${S.apiTestState["r:resummary"]?.msg ? `<div style="font-size:11px;padding-left:173px;color:${S.apiTestState["r:resummary"].ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState["r:resummary"].msg)}</div>` : ""}
+                  </div>
+
+                  <!-- 5. 检索词重写 -->
+                  <div class="tv-ledger-item" style="display:grid;gap:4px">
+                    <div style="display:grid;grid-template-columns:165px 1fr 1fr auto;gap:8px;align-items:center">
+                      <div><strong>🔎 检索词重写 (rewrite)</strong><div class="muted" style="font-size:11px">向量记忆召回关键词优化</div></div>
+                      <select id="tvQwKey" class="tv-input">
+                        <option value="">跟随主对话密钥</option>
+                        ${S.localKeys.map((k) => `<option value="${esc(k.key)}" ${qw.key === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                      </select>
+                      <select id="tvQwModel" class="tv-input">
+                        <option value="">跟随主对话模型</option>
+                        ${optionListWithSaved(getAvailableModels(), qw.model).map((m) => `<option value="${esc(m)}" ${qw.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                      </select>
+                      <button type="button" class="btn sm" data-tv-rtest="rewrite" ${S.apiTestState["r:rewrite"]?.busy ? "disabled" : ""}>${S.apiTestState["r:rewrite"]?.busy ? "测试中…" : "🧪 测试"}</button>
+                    </div>
+                    ${S.apiTestState["r:rewrite"]?.msg ? `<div style="font-size:11px;padding-left:173px;color:${S.apiTestState["r:rewrite"].ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState["r:rewrite"].msg)}</div>` : ""}
+                  </div>
+                </div>
+              ` : (() => {
+                const draft = S.custDraft || {};
+                const curProv = draft.customProvider ?? conn.customProvider ?? "deepseek";
+                const pm = getProviderMeta(curProv);
+                const curProto = curProv === "custom_relay" ? (draft.customProtocol ?? conn.customProtocol ?? "openai") : pm.protocol;
+                const curUrl = draft.customBaseUrl ?? conn.customBaseUrl ?? pm.baseUrl ?? "";
+                const curKey = draft.customApiKey ?? conn.customApiKey ?? "";
+                const curHdrs = draft.customHeaders ?? conn.customHeaders ?? "";
+                const autoHdrList = curProv === "custom_relay"
+                  ? [
+                      curProto === "anthropic" ? "x-api-key: <key>" : "Authorization: Bearer <key>",
+                      ...(curProto === "anthropic" ? ["anthropic-version: 2023-06-01"] : []),
+                      "Accept: text/event-stream, application/json",
+                      "User-Agent: Cognita-Tavern/1.0",
+                      "Content-Type: application/json",
+                    ]
+                  : pm.headers;
+                const cRoles = conn.customRoles || {};
+                return `
+                  <!-- ============ PAGE B: 自定义外部 API（含提供商自动请求头 & 自定义中转站） ============ -->
+                  <div style="display:grid;gap:10px">
+                    <div style="padding:12px;border-radius:8px;background:rgba(56,189,248,0.07);border:1px solid rgba(56,189,248,0.3);display:grid;gap:10px">
+                      <div class="tv-bar-wrap" style="justify-content:space-between">
+                        <strong style="font-size:13px;color:#7dd3fc">🌐 全局提供商与自定义端点（自动匹配官方请求头 · 支持自定义第三方中转站）</strong>
+                        <label class="tv-chk" style="font-size:12px"><input type="checkbox" id="tvSetStream" ${conn.stream !== false ? "checked" : ""} /> 启用 SSE 流式</label>
+                      </div>
+
+                      <div class="tv-grid-2">
+                        <label class="tv-field">
+                          <span>选择 API 提供商（自动注入对应官方请求头）</span>
+                          <select id="tvCustProvider" class="tv-input">
+                            ${TAVERN_PROVIDERS.map((p) => `<option value="${esc(p.id)}" ${curProv === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
+                          </select>
+                        </label>
+                        <label class="tv-field">
+                          <span>接口协议类型${curProv === "custom_relay" ? "（自定义中转站可自由切换）" : "（由提供商自动锁定）"}</span>
+                          <select id="tvCustProtocol" class="tv-input" ${curProv === "custom_relay" ? "" : "disabled"}>
+                            <option value="openai" ${curProto === "openai" ? "selected" : ""}>OpenAI 兼容协议 (/chat/completions)</option>
+                            <option value="anthropic" ${curProto === "anthropic" ? "selected" : ""}>Anthropic Claude 协议 (/messages)</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div class="tv-grid-2">
+                        <label class="tv-field"><span>API Base URL</span><input id="tvCustUrl" class="tv-input" value="${esc(curUrl)}" placeholder="${curProv === "custom_relay" ? "填入你的中转站地址，如 https://your-relay.com/v1" : esc(pm.baseUrl)}" /></label>
+                        <label class="tv-field"><span>API Key</span><input id="tvCustKey" type="password" class="tv-input" value="${esc(curKey)}" placeholder="${curProto === "anthropic" ? "sk-ant-..." : "sk-..."}" /></label>
+                      </div>
+
+                      <!-- 自动注入请求头实时预览 -->
+                      <div style="padding:8px 10px;border-radius:6px;background:rgba(15,23,42,0.65);border:1px solid rgba(52,211,153,0.28);display:grid;gap:6px">
+                        <div style="font-size:11.5px;color:#6ee7b7;font-weight:700">✓ 已为「${esc(pm.label)}」自动配置请求头：</div>
+                        <div class="tv-bar-wrap" style="gap:6px">
+                          ${autoHdrList.map((h) => `<span class="tv-tag" style="font-family:monospace;font-size:10.5px;color:#bae6fd;border-color:rgba(56,189,248,0.35)">${esc(h)}</span>`).join("")}
+                        </div>
+                      </div>
+
+                      <!-- 自定义附加请求头（自定义中转站高亮） -->
+                      <div style="display:grid;gap:5px;padding:${curProv === "custom_relay" ? "8px 10px" : "0"};border-radius:6px;background:${curProv === "custom_relay" ? "rgba(251,191,36,0.06)" : "transparent"};border:${curProv === "custom_relay" ? "1px solid rgba(251,191,36,0.3)" : "none"}">
+                        <div class="tv-bar-wrap" style="justify-content:space-between">
+                          <span style="font-size:11.5px;color:${curProv === "custom_relay" ? "#fde68a" : "#94a3b8"}">
+                            ${curProv === "custom_relay" ? "🔧 自定义中转站附加请求头（每行一条 Header: Value 或 JSON，可覆盖/追加任意头）" : "附加自定义请求头（可选，每行一条 Header: Value 或 JSON）"}
+                          </span>
+                          <div class="tv-bar-wrap" style="gap:5px">
+                            <button type="button" class="btn sm" style="padding:1px 7px;font-size:10.5px" data-tv-hdrpreset="relay_ua">+ 反代 UA</button>
+                            <button type="button" class="btn sm" style="padding:1px 7px;font-size:10.5px" data-tv-hdrpreset="openrouter">+ Referer/Title</button>
+                          </div>
+                        </div>
+                        <textarea id="tvCustHeaders" class="tv-textarea" style="min-height:${curProv === "custom_relay" ? "64px" : "42px"};font-family:monospace;font-size:11.5px" placeholder="例如：&#10;X-Custom-Auth: my-token&#10;HTTP-Referer: https://myapp.local">${esc(curHdrs)}</textarea>
+                      </div>
+
+                      <div class="tv-bar-wrap" style="gap:8px">
+                        <button type="button" class="btn" id="tvCustProbeBtn" ${S.custProbeBusy ? "disabled" : ""}>${S.custProbeBusy ? "探测中…" : "🧪 测试连通并拉取模型"}</button>
+                        <button type="button" class="btn pri" id="tvCustSaveBtn">💾 保存自定义 API 配置</button>
+                      </div>
+                      ${S.custProbeStatus ? `<div style="font-size:11.5px;color:${S.custProbeStatus.ok ? "#34d399" : "#fb7185"}">${S.custProbeStatus.ok ? `✓ 连接成功 (${S.custProbeStatus.latencyMs}ms) · 拉取到 ${S.custProbeStatus.models?.length || 0} 个模型 · 已注入头：${(S.custProbeStatus.appliedHeaders || []).join(", ")}` : `✕ ${esc(S.custProbeStatus.error)}`}</div>` : ""}
+                    </div>
+
+                    <datalist id="tvCustModels">${(S.custModelsFetched || []).map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>
+
+                    <div style="display:grid;gap:8px">
+                      <div class="muted" style="font-size:12px">酒馆五角色自定义模型配置（URL / Key 留空则自动继承上方全局提供商、端点与请求头）：</div>
+                      ${TAVERN_CUSTOM_ROLES.map((rm) => {
+                        const rCfg = cRoles[rm.key] || {};
+                        const modVal = rm.key === "main" ? (rCfg.model || conn.customModel || "") : (rCfg.model || "");
+                        const rts = S.apiTestState[`c:${rm.key}`];
+                        return `
+                          <div class="tv-ledger-item" style="display:grid;gap:4px">
+                            <div style="display:grid;grid-template-columns:150px 1fr 1fr 0.85fr auto;gap:8px;align-items:center">
+                              <div><strong>${rm.label}</strong><div class="muted" style="font-size:11px">${rm.desc}</div></div>
+                              <input class="tv-input" list="tvCustModels" data-tv-cmod="${rm.key}" value="${esc(modVal)}" placeholder="${rm.key === "embed" ? "bge-m3（留空用本地）" : "模型名（如 deepseek-chat / claude-sonnet-4-20250514）"}" />
+                              <input class="tv-input" data-tv-curl="${rm.key}" value="${esc(rCfg.url || "")}" placeholder="独立 Base URL（留空继承全局）" />
+                              <input class="tv-input" type="password" data-tv-ckey="${rm.key}" value="${esc(rCfg.key || "")}" placeholder="独立 Key（留空继承全局）" />
+                              <button type="button" class="btn sm" data-tv-croletest="${rm.key}" ${rts?.busy ? "disabled" : ""}>${rts?.busy ? "测试中…" : "🧪 测试"}</button>
+                            </div>
+                            ${rts?.msg ? `<div style="font-size:11px;padding-left:158px;color:${rts.ok ? "#34d399" : "#fb7185"}">${esc(rts.msg)}</div>` : ""}
+                          </div>`;
+                      }).join("")}
+                    </div>
+                  </div>
+                `;
+              })()}
+            </div>
+
+            <!-- 向量嵌入 & Rerank 精排 API -->
+            <div class="card" style="display:grid;gap:10px">
+              <div class="tv-bar-wrap" style="justify-content:space-between">
+                <strong style="font-size:14px">⚡ 向量嵌入 & Rerank 精排 API</strong>
+                <div class="tv-bar-wrap" style="gap:6px">
+                  <button type="button" class="btn sm" id="tvVecUseLocal">填入本地 Ollama</button>
+                  <button type="button" class="btn sm pri" id="tvSaveVecApiBtn">💾 保存向量 API</button>
+                </div>
+              </div>
+              <div class="tv-grid-2">
+                <div class="tv-ledger-item" style="display:grid;gap:6px">
+                  <strong>Embedding 端点</strong>
+                  <input id="tvEmbUrl" class="tv-input" value="${esc(emb.url || "http://127.0.0.1:11434/v1")}" placeholder="http://127.0.0.1:11434/v1" />
+                  <input id="tvEmbKey" class="tv-input" type="password" value="${esc(emb.key || "ollama")}" placeholder="ollama" />
+                  <input id="tvEmbModel" class="tv-input" value="${esc(emb.model || "bge-m3")}" placeholder="bge-m3" />
+                  <button type="button" class="btn sm" id="tvTestEmbBtn" ${S.apiTestState.embed?.busy ? "disabled" : ""}>${S.apiTestState.embed?.busy ? "测试中…" : "🧪 测试 Embedding"}</button>
+                  ${S.apiTestState.embed?.msg ? `<div style="font-size:11px;color:${S.apiTestState.embed.ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState.embed.msg)}</div>` : ""}
+                </div>
+                <div class="tv-ledger-item" style="display:grid;gap:6px">
+                  <strong>Rerank 精排（留空自动降级）</strong>
+                  <input id="tvRrkUrl" class="tv-input" value="${esc(rrk.url || "")}" placeholder="可选精排 URL" />
+                  <input id="tvRrkKey" class="tv-input" type="password" value="${esc(rrk.key || "")}" placeholder="留空复用" />
+                  <input id="tvRrkModel" class="tv-input" value="${esc(rrk.model || "")}" placeholder="精排模型（可选）" />
+                  <button type="button" class="btn sm" id="tvTestRrkBtn" ${S.apiTestState.rerank?.busy ? "disabled" : ""}>${S.apiTestState.rerank?.busy ? "测试中…" : "🧪 测试 Rerank"}</button>
+                  ${S.apiTestState.rerank?.msg ? `<div style="font-size:11px;color:${S.apiTestState.rerank.ok ? "#34d399" : "#fb7185"}">${esc(S.apiTestState.rerank.msg)}</div>` : ""}
+                </div>
+              </div>
+            </div>
+
+            <!-- 独立副 API 渠道（可选扩展） -->
+            <div class="card" style="display:grid;gap:10px">
+              <div class="tv-bar-wrap" style="justify-content:space-between">
+                <strong style="font-size:14px">🔗 独立副 API 渠道 (${channels.length} · 可选给星忆档案单独指派)</strong>
+                <div class="tv-bar-wrap" style="gap:6px">
+                  <button type="button" class="btn sm pri" id="tvAddLocalCh">⚡ 新建本机副渠道</button>
+                  <button type="button" class="btn sm" id="tvAddCustomCh">+ 新建外部副渠道</button>
+                </div>
+              </div>
+              <div style="display:grid;gap:6px">
+                ${channels.map((ch) => {
+                  const ts = S.apiTestState[`ch:${ch.id}`];
+                  return `
+                    <div class="tv-ledger-item" style="display:grid;gap:6px">
+                      <div class="tv-bar-wrap" style="justify-content:space-between">
+                        <input class="tv-input" style="width:170px;font-weight:700" data-tvch-f="name" data-id="${esc(ch.id)}" value="${esc(ch.name)}" placeholder="渠道名" />
+                        <div class="tv-bar-wrap" style="gap:5px">
+                          <button type="button" class="btn sm" data-tvch-test="${esc(ch.id)}" ${ts?.busy ? "disabled" : ""}>${ts?.busy ? "测试中…" : "🧪 测试"}</button>
+                          <button type="button" class="btn sm pri" data-tvch-save="${esc(ch.id)}">保存</button>
+                          <button type="button" class="btn sm" style="color:#fda4af" data-tvch-del="${esc(ch.id)}">删</button>
+                        </div>
+                      </div>
+                      <div class="tv-grid-3">
+                        <input class="tv-input" data-tvch-f="url" data-id="${esc(ch.id)}" value="${esc(ch.url || "http://127.0.0.1:8787/v1")}" placeholder="Base URL" />
+                        <input class="tv-input" type="password" data-tvch-f="key" data-id="${esc(ch.id)}" value="${esc(ch.key || "")}" placeholder="API Key" />
+                        <input class="tv-input" data-tvch-f="model" data-id="${esc(ch.id)}" value="${esc(ch.model || "")}" placeholder="模型 ID" />
+                      </div>
+                      ${ts?.msg ? `<div style="font-size:11px;color:${ts.ok ? "#34d399" : "#fb7185"}">${esc(ts.msg)}</div>` : ""}
+                    </div>`;
+                }).join("") || `<div class="muted" style="font-size:11.5px">暂无独立副渠道，默认使用上方主控中枢配置。</div>`}
+              </div>
+            </div>
+
+            <!-- 星绘工坊生图 API -->
+            <div class="card" style="display:grid;gap:10px">
+              <div class="tv-bar-wrap" style="justify-content:space-between">
+                <strong style="font-size:14px">🎨 星绘工坊生图 API 通道</strong>
+                <div class="tv-bar-wrap" style="gap:6px">
+                  <button type="button" class="btn sm ${pChan === "openai" ? "pri" : ""}" data-tv-pchan="openai">中转 / OpenAI</button>
+                  <button type="button" class="btn sm ${pChan === "comfyui" ? "pri" : ""}" data-tv-pchan="comfyui">ComfyUI</button>
+                  <button type="button" class="btn sm ${pChan === "novelai" ? "pri" : ""}" data-tv-pchan="novelai">NovelAI</button>
+                </div>
+              </div>
+              ${pChan === "comfyui" ? `
+                <div class="tv-grid-3">
+                  <label class="tv-field"><span>ComfyUI 服务地址</span><input id="tvPaintComfyUrl" class="tv-input" value="${esc(pnt.comfyUrl || "http://127.0.0.1:8188")}" /></label>
+                  <label class="tv-field"><span>调度模式</span>
+                    <select id="tvPaintComfyMode" class="tv-input">
+                      <option value="simple" ${pnt.comfyMode !== "workflow" ? "selected" : ""}>标准参数</option>
+                      <option value="workflow" ${pnt.comfyMode === "workflow" ? "selected" : ""}>自定义 API 工作流</option>
+                    </select>
+                  </label>
+                  <label class="tv-field"><span>底模 Checkpoint</span><input id="tvPaintComfyCkpt" class="tv-input" value="${esc(pnt.comfyCheckpoint || "")}" placeholder="model.safetensors" /></label>
+                </div>
+                <label class="tv-field"><span>工作流模板 JSON</span><textarea id="tvPaintComfyWf" class="tv-textarea" style="min-height:60px">${esc(pnt.comfyWorkflows?.[0]?.json || "")}</textarea></label>
+              ` : pChan === "novelai" ? `
+                <div class="tv-grid-3">
+                  <label class="tv-field"><span>NovelAI 接口地址</span><input id="tvPaintNaiUrl" class="tv-input" value="${esc(pnt.naiEndpoints?.[0]?.url || "https://image.novelai.net/ai/generate-image")}" /></label>
+                  <label class="tv-field"><span>API Token</span><input id="tvPaintNaiKey" class="tv-input" type="password" value="${esc(pnt.naiEndpoints?.[0]?.key || "")}" placeholder="pst-..." /></label>
+                  <label class="tv-field"><span>画风前缀词</span><input id="tvPaintNaiArtist" class="tv-input" value="${esc(pnt.naiPresets?.[0]?.artistTags || "")}" placeholder="masterpiece, anime style" /></label>
+                </div>
+              ` : `
+                <div class="tv-grid-3">
+                  <label class="tv-field"><span>生图接口 Base URL</span><input id="tvPaintOaiUrl" class="tv-input" value="${esc(pnt.openaiBaseUrl || "http://127.0.0.1:8787/v1")}" /></label>
+                  <label class="tv-field"><span>生图模型</span><input id="tvPaintOaiModel" class="tv-input" value="${esc(pnt.openaiModel || "gemini-nano-banana-3")}" /></label>
+                  <label class="tv-field"><span>生图密钥（本机可留空）</span><input id="tvPaintOaiKey" class="tv-input" type="password" value="${esc(pnt.openaiApiKey || "")}" /></label>
+                </div>
+              `}
+              <div class="tv-bar-wrap" style="gap:8px">
+                <button type="button" class="btn sm pri" id="tvSavePainterApiBtn">💾 保存生图 API</button>
+                <button type="button" class="btn sm" id="tvTestPaintApiBtn" ${S.paintBusy ? "disabled" : ""}>${S.paintBusy ? "渲染中…" : "🧪 试绘样张"}</button>
+              </div>
+            </div>
           </div>
-        </div>
+        ` : curTab === "engines" ? `
+          <div style="display:grid;gap:12px">
+            <!-- 1. 本地向量记忆引擎启动器 (bge-m3) -->
+            <div class="tv-vec-launcher">
+              <img src="/static/vector-engine-icon.svg" class="tv-vec-icon" alt="向量引擎" />
+              <div style="flex:1;min-width:0;display:grid;gap:8px">
+                <div class="tv-bar-wrap" style="justify-content:space-between">
+                  <div class="tv-bar-wrap">
+                    <strong style="font-size:15px">⚡ 本地向量记忆引擎启动器 (bge-m3 / Ollama)</strong>
+                    <span class="tv-tag" style="color:${vs.running ? "#4ade80" : "#94a3b8"};border-color:${vs.running ? "rgba(34,197,94,0.45)" : "rgba(148,163,184,0.3)"}">
+                      <span class="tv-vec-dot ${vs.running ? "is-on" : "is-off"}"></span>${vs.running ? `运行中 · ${vs.host}` : "未启动"}
+                    </span>
+                    ${vs.running && vs.models?.length ? `<span class="tv-tag" style="color:#38bdf8">已加载: ${esc(vs.models.join(", "))}</span>` : ""}
+                  </div>
+                  <div class="tv-bar-wrap">
+                    <button type="button" class="btn pri" id="tvVecStart" ${S.vecBusy || vs.running ? "disabled" : ""}>${S.vecBusy ? "处理中…" : "▶ 启动向量引擎"}</button>
+                    <button type="button" class="btn" id="tvVecStop" style="color:#fda4af" ${S.vecBusy || !vs.running ? "disabled" : ""}>⏹ 关闭引擎</button>
+                    <button type="button" class="btn" id="tvVecRefresh">🔄 刷新状态</button>
+                  </div>
+                </div>
+                <div class="tv-bar-wrap" style="gap:8px">
+                  <span class="muted" style="font-size:12px">模型目录：</span>
+                  <select id="tvVecFolderSel" class="tv-input" style="max-width:360px">
+                    ${folders.map((f) => `<option value="${esc(f.id)}" ${f.id === vs.activeFolder ? "selected" : ""}>${esc(f.name)}${f.exists === false ? " [路径不存在]" : ""}</option>`).join("")}
+                  </select>
+                  <button type="button" class="btn sm" id="tvVecAddFolderToggle">➕ 添加目录</button>
+                  ${activeFolderObj && !activeFolderObj.builtin ? `<button type="button" class="btn sm" id="tvVecDelFolder" style="color:#fda4af">移除</button>` : ""}
+                  <span class="tv-tag" style="margin-left:auto">当前角色已索引 ${memVecCount} 条</span>
+                  <button type="button" class="btn sm pri" id="tvEngVecRebuild">🔄 重建向量索引</button>
+                </div>
+                ${S.showAddVecFolder ? `
+                  <div class="tv-bar-wrap" style="padding:8px;background:rgba(5,10,24,0.75);border-radius:6px">
+                    <input id="tvNewDirName" class="tv-input" style="width:150px" placeholder="目录名称" />
+                    <input id="tvNewDirPath" class="tv-input" style="flex:1;min-width:220px" placeholder="本地完整文件夹路径（含 ollama.exe）" />
+                    <input id="tvNewDirModel" class="tv-input" style="width:110px" value="bge-m3" placeholder="模型名" />
+                    <button type="button" class="btn sm pri" id="tvNewDirConfirm">确认</button>
+                    <button type="button" class="btn sm" id="tvNewDirCancel">取消</button>
+                  </div>` : ""}
+              </div>
+            </div>
+
+            <!-- 2. 酒馆全部模块启停总控 -->
+            <div class="tv-grid-2" style="gap:12px">
+              <div class="card" style="display:grid;gap:8px;align-content:start">
+                <strong style="color:#7dd3fc">◈ 星忆档案记忆引擎</strong>
+                <label class="tv-chk"><input type="checkbox" id="tvEngChrVec" ${vec.enabled ? "checked" : ""} /> 启用星忆向量记忆召回管线</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngChrAuto" ${chr.autoSummaryEnabled !== false ? "checked" : ""} /> 聊天后自动归档提炼并折叠旧楼层</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngChrOnly" ${chr.summaryOnlyMode ? "checked" : ""} /> 仅注入摘要精简模式（节省上下文）</label>
+              </div>
+
+              <div class="card" style="display:grid;gap:8px;align-content:start">
+                <strong style="color:#7dd3fc">🐱 哈基米助手运行引擎</strong>
+                <label class="tv-chk"><input type="checkbox" id="tvEngAsstEn" ${asst.enabled !== false ? "checked" : ""} /> 启用哈基米助手核心引擎</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngAsstIframe" ${asst.renderHtmlIframe !== false ? "checked" : ""} /> 渲染角色 HTML/CSS/JS 前端状态栏（沙箱）</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngAsstSlash" ${asst.slashCommands !== false ? "checked" : ""} /> 启用 Slash 命令（/echo, /setvar, /roll 等）</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngAsstMacro" ${asst.macros !== false ? "checked" : ""} /> 启用动态宏替换（{{char}}, {{user}}, {{getvar}}）</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngAsstThink" ${asst.thinkFold !== false ? "checked" : ""} /> 自动折叠 &lt;think&gt; 思考过程</label>
+              </div>
+
+              <div class="card" style="display:grid;gap:8px;align-content:start">
+                <strong style="color:#7dd3fc">✦ 星绘工坊自动分镜</strong>
+                <label class="tv-chk"><input type="checkbox" id="tvEngPaintAuto" ${pnt.autoIllustrate ? "checked" : ""} /> AI 回复后自动生成分镜配图</label>
+                <div class="tv-bar-wrap" style="gap:6px;margin-top:4px">
+                  <span class="muted" style="font-size:12px">默认画幅：</span>
+                  <button type="button" class="btn sm ${pAsp === "auto" ? "pri" : ""}" data-tv-eng-asp="auto">自动构图</button>
+                  <button type="button" class="btn sm ${pAsp === "portrait" ? "pri" : ""}" data-tv-eng-asp="portrait">竖版立绘</button>
+                  <button type="button" class="btn sm ${pAsp === "landscape" ? "pri" : ""}" data-tv-eng-asp="landscape">横版剧照</button>
+                </div>
+              </div>
+
+              <div class="card" style="display:grid;gap:8px;align-content:start">
+                <strong style="color:#7dd3fc">❖ 星轨控台与角色状态栏</strong>
+                <label class="tv-chk"><input type="checkbox" id="tvEngStAuto" ${stHud.autoSync !== false ? "checked" : ""} /> 回复后自动调用 API 同步角色状态栏</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngRetryErr" ${tb.retryOnError !== false ? "checked" : ""} /> 请求报错 / 超时自动重试</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngRetryBl" ${tb.retryOnBlacklist ? "checked" : ""} /> 命中黑名单规则自动重试</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngFloorMgr" ${tb.floorManagerEnabled !== false ? "checked" : ""} /> 启用聊天楼层批量管理器</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngSound" ${tb.soundEnabled ? "checked" : ""} /> 启用生成完成合成提示音</label>
+                <label class="tv-chk"><input type="checkbox" id="tvEngAutoPrune" ${tb.backupAutoPrune !== false ? "checked" : ""} /> 自动清理过期预设快照备份</label>
+              </div>
+            </div>
+          </div>
+        ` : `
+          <div class="card">
+            <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:8px">
+              <strong>👤 用户人设 (Personas · ${personas.length})</strong>
+              <button class="btn pri" id="tvAddPersona">+ 新增人设</button>
+            </div>
+            <div style="display:grid;gap:8px;max-height:58vh;overflow-y:auto">
+              ${personas.map((p, idx) => `
+                <div class="tv-ledger-item">
+                  <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:6px">
+                    <div class="tv-bar-wrap">
+                      <label class="tv-chk"><input type="radio" name="tvDefPersona" data-p-def="${esc(p.id)}" ${S.state?.activePersonaId === p.id ? "checked" : ""} /> 默认</label>
+                      <input class="tv-input" style="width:160px;font-weight:700" data-p-name="${idx}" value="${esc(p.name)}" />
+                    </div>
+                    ${personas.length > 1 ? `<button class="btn" style="padding:2px 8px;color:#fda4af" data-p-del="${idx}">删</button>` : ""}
+                  </div>
+                  <textarea class="tv-textarea" style="min-height:60px" data-p-desc="${idx}" placeholder="用户人设背景描述…">${esc(p.description || "")}</textarea>
+                </div>`).join("")}
+              <button class="btn pri" id="tvSavePersonas" style="width:fit-content">💾 保存全部人设</button>
+            </div>
+          </div>
+        `}
       </div>
     `;
   }
@@ -1400,7 +2148,8 @@
     let failed = false;
 
     try {
-      const isStream = S.state?.connection?.stream !== false;
+      const conn = getActiveConnection();
+      const isStream = conn.stream;
       const reqBody = {
         model,
         messages: apiMessages,
@@ -1416,7 +2165,11 @@
         headers: getApiHeaders(),
         signal: S.chatAbort.signal,
         body: JSON.stringify({
-          apiKey: S.state?.connection?.apiKey || "",
+          url: conn.url || "http://127.0.0.1:8787/v1",
+          apiKey: conn.apiKey || "",
+          provider: conn.provider,
+          protocol: conn.protocol,
+          customHeaders: conn.customHeaders,
           payload: reqBody,
         }),
       });
@@ -1547,6 +2300,9 @@
 
     root.querySelectorAll("[data-tv-go]").forEach((el) => {
       el.onclick = () => window.__RELAY_BRIDGE__?.navigate?.(el.dataset.tvGo);
+    });
+    root.querySelectorAll("[data-tv-go-settings]").forEach((el) => {
+      el.onclick = () => openSettingsTab(el.dataset.tvGoSettings || "api");
     });
 
     if (viewId === "tavern_memory") {
@@ -2071,13 +2827,44 @@
         await saveStatePatch({ statusHud: { model: e.target.value } });
         showToast(e.target.value ? `状态栏模型已保存：${e.target.value}` : "状态栏模型已设为跟随聊天模型", "ok");
       });
-      root.querySelector("#tvStPatchInput")?.addEventListener("input", (e) => { S.statusPatchInput = e.target.value; });
-      root.querySelector("#tvStPatchInput")?.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && S.statusPatchInput.trim()) { e.preventDefault(); runStatusApiUpdate("patch", S.statusPatchInput.trim(), false); }
+      root.querySelector("#tvStResetSchema")?.addEventListener("click", async () => {
+        if (!confirm("确定恢复默认 16 项状态栏模板？（当前生成的专属区块将被清空）")) return;
+        await saveStatusDoc({ ...(S.statusDoc || {}), sections: [], subtitle: "" });
+        showToast("已恢复默认 16 项状态栏模板", "ok");
+        rerender();
+      });
+      root.querySelector("#tvShSaveDynQuick")?.addEventListener("click", async () => {
+        const cur = S.statusDoc || {};
+        const secs = (cur.sections || []).map((s) => ({ ...s, fields: (s.fields || []).map((f) => ({ ...f })) }));
+        root.querySelectorAll("[data-dyn-s][data-dyn-f]").forEach((el) => {
+          const si = Number(el.dataset.dynS), fi = Number(el.dataset.dynF);
+          const sec = secs[si];
+          const fld = sec?.fields?.[fi];
+          if (!fld) return;
+          if (sec.layout === "meters") {
+            const min = Number(fld.min ?? 0), max = Number(fld.max ?? 100);
+            const num = Number(el.value);
+            if (Number.isFinite(num)) fld.value = Math.max(min, Math.min(max, Math.round(num)));
+          } else {
+            fld.value = el.value;
+          }
+        });
+        await saveStatusDoc({ ...cur, sections: secs });
+        S.statusQuickEdit = false;
+        showToast("专属状态栏已手动保存", "ok");
+        rerender();
+      });
+      root.querySelector("#tvStGenInput")?.addEventListener("input", (e) => { S.statusPatchInput = e.target.value; });
+      root.querySelector("#tvStGenInput")?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && S.statusPatchInput.trim()) { e.preventDefault(); runStatusApiUpdate("patch", S.statusPatchInput.trim(), false); }
+      });
+      root.querySelector("#tvStGenerateBtn")?.addEventListener("click", () => {
+        const pref = (root.querySelector("#tvStGenInput")?.value || S.statusPatchInput || "").trim();
+        runStatusApiUpdate("generate", pref, false);
       });
       root.querySelector("#tvStRunPatch")?.addEventListener("click", () => {
-        const txt = (root.querySelector("#tvStPatchInput")?.value || S.statusPatchInput || "").trim();
-        if (!txt) { showToast("请输入局部修改或添加内容指令", "err"); return; }
+        const txt = (root.querySelector("#tvStGenInput")?.value || S.statusPatchInput || "").trim();
+        if (!txt) { showToast("请先在上方输入框输入局部修改指令", "err"); return; }
         runStatusApiUpdate("patch", txt, false);
       });
       root.querySelector("#tvStSyncFromChat")?.addEventListener("click", () => runStatusApiUpdate("sync", "", false));
@@ -2139,7 +2926,8 @@
         try {
           const ps = computePromptStats();
           const msgs = [...(ps?.messages || []), { role: "user", content: "请自然紧接上一句继续往下写，不要重复已写过的内容。" }];
-          const r = await fetch("/api/tavern/chat/completions", { method: "POST", headers: getApiHeaders(), body: JSON.stringify({ apiKey: S.state?.connection?.apiKey || "", payload: { model, messages: msgs, stream: false } }) });
+          const conn = getActiveConnection();
+          const r = await fetch("/api/tavern/chat/completions", { method: "POST", headers: getApiHeaders(), body: JSON.stringify({ url: conn.url || "http://127.0.0.1:8787/v1", apiKey: conn.apiKey || "", provider: conn.provider, protocol: conn.protocol, customHeaders: conn.customHeaders, payload: { model, messages: msgs, stream: false } }) });
           if (!r.ok) throw new Error(await parseResponseError(r));
           const j = await r.json();
           const add = (j.choices?.[0]?.message?.content || "").trim();
@@ -2161,7 +2949,8 @@
           const ps = computePromptStats();
           const pName = getActivePersona().name;
           const msgs = [...(ps?.messages || []), { role: "user", content: `请以「${pName}」的口吻替我起草下一句回复（直接输出回复文本，不要解释）。` }];
-          const r = await fetch("/api/tavern/chat/completions", { method: "POST", headers: getApiHeaders(), body: JSON.stringify({ apiKey: S.state?.connection?.apiKey || "", payload: { model, messages: msgs, stream: false } }) });
+          const conn = getActiveConnection();
+          const r = await fetch("/api/tavern/chat/completions", { method: "POST", headers: getApiHeaders(), body: JSON.stringify({ url: conn.url || "http://127.0.0.1:8787/v1", apiKey: conn.apiKey || "", provider: conn.provider, protocol: conn.protocol, customHeaders: conn.customHeaders, payload: { model, messages: msgs, stream: false } }) });
           if (!r.ok) throw new Error(await parseResponseError(r));
           const j = await r.json();
           const draft = (j.choices?.[0]?.message?.content || "").trim();
@@ -2231,11 +3020,16 @@
           if (!model) { showToast("请先选择模型", "err"); return; }
           S.aiRewriteBusy = true; rerender();
           try {
+            const conn = getActiveConnection();
             const r = await fetch("/api/tavern/chat/completions", {
               method: "POST",
               headers: getApiHeaders(),
               body: JSON.stringify({
-                apiKey: S.state?.connection?.apiKey || "",
+                url: conn.url || "http://127.0.0.1:8787/v1",
+                apiKey: conn.apiKey || "",
+                provider: conn.provider,
+                protocol: conn.protocol,
+                customHeaders: conn.customHeaders,
                 payload: {
                   model,
                   stream: false,
@@ -2295,33 +3089,489 @@
           rerender();
         }).catch(() => {});
       }
+      root.querySelectorAll("[data-tv-settab]").forEach((b) => {
+        b.onclick = () => { S.settingsTab = b.dataset.tvSettab; rerender(); };
+      });
+      root.querySelectorAll("[data-tv-apitab]").forEach((b) => {
+        b.onclick = () => { S.apiSubTab = b.dataset.tvApitab; rerender(); };
+      });
+
+      const collectCustomConnFromDom = () => {
+        const prov = root.querySelector("#tvCustProvider")?.value || S.custDraft?.customProvider || S.state?.connection?.customProvider || "deepseek";
+        const pm = getProviderMeta(prov);
+        const proto = prov === "custom_relay" ? (root.querySelector("#tvCustProtocol")?.value || "openai") : pm.protocol;
+        const customRoles = {};
+        TAVERN_CUSTOM_ROLES.forEach((rm) => {
+          customRoles[rm.key] = {
+            model: (root.querySelector(`[data-tv-cmod="${rm.key}"]`)?.value || "").trim(),
+            url: (root.querySelector(`[data-tv-curl="${rm.key}"]`)?.value || "").trim(),
+            key: (root.querySelector(`[data-tv-ckey="${rm.key}"]`)?.value || "").trim(),
+          };
+        });
+        return {
+          customProvider: prov,
+          customProtocol: proto,
+          customBaseUrl: (root.querySelector("#tvCustUrl")?.value || "").trim(),
+          customApiKey: (root.querySelector("#tvCustKey")?.value || "").trim(),
+          customModel: customRoles.main?.model || "",
+          customHeaders: (root.querySelector("#tvCustHeaders")?.value || "").trim(),
+          customRoles,
+          stream: root.querySelector("#tvSetStream") ? !!root.querySelector("#tvSetStream").checked : (S.state?.connection?.stream !== false),
+        };
+      };
+
+      root.querySelector("#tvActivateApiMode")?.addEventListener("click", async (e) => {
+        const target = e.currentTarget.dataset.tvTargetmode;
+        if (target === "custom") {
+          const domC = root.querySelector("#tvCustUrl") ? collectCustomConnFromDom() : (S.state?.connection || {});
+          const hasUrl = Boolean(domC.customBaseUrl || domC.customRoles?.main?.url);
+          if (!hasUrl) { showToast("请先填写自定义 Base URL 并保存，再启用自定义 API", "err"); return; }
+          await saveStatePatch({ connection: { ...domC, apiMode: "custom" } });
+          S.custDraft = null;
+          showToast("已切换并启用自定义外部 API", "ok");
+        } else {
+          await saveStatePatch({ connection: { apiMode: "relay" } });
+          showToast("已切换并启用本机中转站 API", "ok");
+        }
+        S.apiSubTab = target;
+        rerender();
+      });
+
+      // Relay Matrix auto-save handlers
       root.querySelector("#tvSetModel")?.addEventListener("change", async (e) => {
         await saveStatePatch({ connection: { model: e.target.value } });
-        showToast(e.target.value ? `默认对话模型已保存：${e.target.value}` : "已设为自动选择模型", "ok");
+        showToast(e.target.value ? `主对话模型已保存：${e.target.value}` : "已设为自动选择模型", "ok");
       });
       root.querySelector("#tvSetPickKey")?.addEventListener("change", async (e) => {
-        if (!e.target.value) return;
-        const inp = root.querySelector("#tvSetKey");
-        if (inp) inp.value = e.target.value;
         await saveStatePatch({ connection: { apiKey: e.target.value } });
-        showToast("访问密钥已自动保存", "ok");
-      });
-      root.querySelector("#tvSetKey")?.addEventListener("change", async (e) => {
-        await saveStatePatch({ connection: { apiKey: e.target.value } });
-        showToast("访问密钥已保存", "ok");
+        showToast("主对话密钥已保存", "ok");
       });
       root.querySelector("#tvSetStream")?.addEventListener("change", async (e) => {
         await saveStatePatch({ connection: { stream: !!e.target.checked } });
       });
-      root.querySelector("#tvSetSaveConn")?.addEventListener("click", async () => {
+      root.querySelector("#tvSetStKey")?.addEventListener("change", async (e) => {
+        await saveStatePatch({ statusHud: { apiKey: e.target.value } });
+        showToast("状态栏密钥已保存", "ok");
+      });
+      root.querySelector("#tvSetStModel")?.addEventListener("change", async (e) => {
+        await saveStatePatch({ statusHud: { model: e.target.value } });
+        showToast("状态栏模型已保存", "ok");
+      });
+      const saveRelayChr = async (field, val, label) => {
+        const curA = S.state?.chronicle?.assignments || {};
+        const nextA = { ...curA, [field]: val };
+        if (field === "summaryKey" || field === "summaryModel") {
+          nextA.summary = (nextA.summaryKey || nextA.summaryModel) ? "__relay__" : "";
+        }
+        if (field === "resummaryKey" || field === "resummaryModel") {
+          nextA.resummary = (nextA.resummaryKey || nextA.resummaryModel) ? "__relay__" : "";
+        }
+        await saveStatePatch({ chronicle: { assignments: nextA } });
+        showToast(`${label}已保存`, "ok");
+      };
+      root.querySelector("#tvChrSumKey")?.addEventListener("change", (e) => saveRelayChr("summaryKey", e.target.value, "片段归档密钥"));
+      root.querySelector("#tvChrSumMod")?.addEventListener("change", (e) => saveRelayChr("summaryModel", e.target.value, "片段归档模型"));
+      root.querySelector("#tvChrResumKey")?.addEventListener("change", (e) => saveRelayChr("resummaryKey", e.target.value, "卷宗压缩密钥"));
+      root.querySelector("#tvChrResumMod")?.addEventListener("change", (e) => saveRelayChr("resummaryModel", e.target.value, "卷宗压缩模型"));
+      root.querySelector("#tvQwKey")?.addEventListener("change", async (e) => {
+        await saveStatePatch({ chronicle: { vector: { queryRewrite: { url: "http://127.0.0.1:8787/v1", key: e.target.value } } } });
+        showToast("检索词重写密钥已保存", "ok");
+      });
+      root.querySelector("#tvQwModel")?.addEventListener("change", async (e) => {
+        await saveStatePatch({ chronicle: { vector: { queryRewrite: { url: "http://127.0.0.1:8787/v1", model: e.target.value } } } });
+        showToast("检索词重写模型已保存", "ok");
+      });
+
+      // Relay per-row test buttons
+      root.querySelector("#tvTestMainBtn")?.addEventListener("click", async () => {
+        const apiKey = root.querySelector("#tvSetPickKey")?.value || "";
+        const model = root.querySelector("#tvSetModel")?.value || getAvailableModels()[0] || "";
+        S.apiTestState.main = { busy: true, ok: false, msg: "正在测试主对话…" }; rerender();
+        try {
+          const r = await api("/api/tavern/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "chat", baseUrl: "http://127.0.0.1:8787/v1", apiKey, model }),
+          });
+          S.apiTestState.main = r.ok ? { busy: false, ok: true, msg: `✓ 主对话连通 · ${r.latencyMs}ms` } : { busy: false, ok: false, msg: `✕ ${r.error}` };
+        } catch (e) { S.apiTestState.main = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+        rerender();
+      });
+      root.querySelector("#tvTestStBtn")?.addEventListener("click", async () => {
+        const apiKey = root.querySelector("#tvSetStKey")?.value || root.querySelector("#tvSetPickKey")?.value || "";
+        const model = root.querySelector("#tvSetStModel")?.value || root.querySelector("#tvSetModel")?.value || getAvailableModels()[0] || "";
+        S.apiTestState.status = { busy: true, ok: false, msg: "正在测试状态栏模型…" }; rerender();
+        try {
+          const r = await api("/api/tavern/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "chat", baseUrl: "http://127.0.0.1:8787/v1", apiKey, model }),
+          });
+          S.apiTestState.status = r.ok ? { busy: false, ok: true, msg: `✓ 状态栏模型连通 · ${r.latencyMs}ms` } : { busy: false, ok: false, msg: `✕ ${r.error}` };
+        } catch (e) { S.apiTestState.status = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+        rerender();
+      });
+      root.querySelectorAll("[data-tv-rtest]").forEach((btn) => {
+        btn.onclick = async () => {
+          const rk = btn.dataset.tvRtest;
+          const kId = rk === "summary" ? "#tvChrSumKey" : (rk === "resummary" ? "#tvChrResumKey" : "#tvQwKey");
+          const mId = rk === "summary" ? "#tvChrSumMod" : (rk === "resummary" ? "#tvChrResumMod" : "#tvQwModel");
+          const apiKey = root.querySelector(kId)?.value || root.querySelector("#tvSetPickKey")?.value || "";
+          const model = root.querySelector(mId)?.value || root.querySelector("#tvSetModel")?.value || getAvailableModels()[0] || "";
+          const sk = `r:${rk}`;
+          S.apiTestState[sk] = { busy: true, ok: false, msg: "正在测试…" }; rerender();
+          try {
+            const r = await api("/api/tavern/api/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ kind: "chat", baseUrl: "http://127.0.0.1:8787/v1", apiKey, model }),
+            });
+            S.apiTestState[sk] = r.ok ? { busy: false, ok: true, msg: `✓ 模型连通 · ${r.latencyMs}ms` } : { busy: false, ok: false, msg: `✕ ${r.error}` };
+          } catch (e) { S.apiTestState[sk] = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+          rerender();
+        };
+      });
+
+      // Custom Provider & Auto-Header handlers
+      root.querySelector("#tvCustProvider")?.addEventListener("change", (e) => {
+        const prov = e.target.value;
+        const pm = getProviderMeta(prov);
+        S.custDraft = {
+          ...(S.custDraft || {}),
+          customProvider: prov,
+          customProtocol: pm.protocol,
+          customBaseUrl: prov === "custom_relay" ? (root.querySelector("#tvCustUrl")?.value || "") : pm.baseUrl,
+          customApiKey: root.querySelector("#tvCustKey")?.value || "",
+          customHeaders: root.querySelector("#tvCustHeaders")?.value || "",
+        };
+        rerender();
+      });
+      root.querySelector("#tvCustProtocol")?.addEventListener("change", (e) => {
+        S.custDraft = {
+          ...(S.custDraft || {}),
+          customProvider: root.querySelector("#tvCustProvider")?.value || "custom_relay",
+          customProtocol: e.target.value,
+          customBaseUrl: root.querySelector("#tvCustUrl")?.value || "",
+          customApiKey: root.querySelector("#tvCustKey")?.value || "",
+          customHeaders: root.querySelector("#tvCustHeaders")?.value || "",
+        };
+        rerender();
+      });
+      root.querySelectorAll("[data-tv-hdrpreset]").forEach((btn) => {
+        btn.onclick = () => {
+          const ta = root.querySelector("#tvCustHeaders");
+          if (!ta) return;
+          const add = btn.dataset.tvHdrpreset === "openrouter"
+            ? "HTTP-Referer: http://127.0.0.1:8787\nX-Title: Cognita Tavern"
+            : "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) Cognita-Tavern/1.0\nAccept: text/event-stream, application/json";
+          ta.value = ta.value.trim() ? `${ta.value.trim()}\n${add}` : add;
+          showToast("已追加请求头模板，请点击保存", "ok");
+        };
+      });
+      root.querySelector("#tvCustSaveBtn")?.addEventListener("click", async () => {
+        const patch = collectCustomConnFromDom();
+        await saveStatePatch({ connection: patch });
+        S.custDraft = null;
+        showToast("自定义外部 API 配置已保存", "ok");
+      });
+      root.querySelector("#tvCustProbeBtn")?.addEventListener("click", async () => {
+        const c = collectCustomConnFromDom();
+        if (!c.customBaseUrl) { showToast("请先填写自定义 Base URL", "err"); return; }
+        S.custDraft = c;
+        S.custProbeBusy = true; S.custProbeStatus = null; rerender();
+        try {
+          const r = await api("/api/tavern/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kind: "models",
+              provider: c.customProvider,
+              protocol: c.customProtocol,
+              baseUrl: c.customBaseUrl,
+              apiKey: c.customApiKey,
+              customHeaders: c.customHeaders,
+            }),
+          });
+          S.custProbeStatus = r;
+          if (r.ok && Array.isArray(r.models)) S.custModelsFetched = r.models;
+          showToast(r.ok ? `拉取到 ${r.models?.length || 0} 个模型` : (r.error || "连接失败"), r.ok ? "ok" : "err");
+        } catch (e) {
+          S.custProbeStatus = { ok: false, error: e.message };
+          showToast("探测失败：" + e.message, "err");
+        } finally {
+          S.custProbeBusy = false; rerender();
+        }
+      });
+      root.querySelectorAll("[data-tv-croletest]").forEach((btn) => {
+        btn.onclick = async () => {
+          const rk = btn.dataset.tvCroletest;
+          const c = collectCustomConnFromDom();
+          S.custDraft = c;
+          const rCfg = c.customRoles[rk] || {};
+          const kind = rk === "embed" ? "embed" : "chat";
+          const baseUrl = rk === "embed" ? (rCfg.url || "http://127.0.0.1:11434/v1") : (rCfg.url || c.customBaseUrl);
+          const apiKey = rCfg.key || c.customApiKey;
+          const model = rCfg.model || (rk === "embed" ? "bge-m3" : c.customModel);
+          const sk = `c:${rk}`;
+          S.apiTestState[sk] = { busy: true, ok: false, msg: "正在探测…" }; rerender();
+          try {
+            const r = await api("/api/tavern/api/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                kind,
+                provider: c.customProvider,
+                protocol: c.customProtocol,
+                baseUrl,
+                apiKey,
+                model,
+                customHeaders: c.customHeaders,
+              }),
+            });
+            S.apiTestState[sk] = r.ok
+              ? { busy: false, ok: true, msg: kind === "embed" ? `✓ 嵌入正常 · ${r.dim}维 · ${r.latencyMs}ms` : `✓ 模型连通 · ${r.latencyMs}ms (${(r.appliedHeaders || []).join(", ")})` }
+              : { busy: false, ok: false, msg: `✕ ${r.error || "测试失败"}` };
+          } catch (e) { S.apiTestState[sk] = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+          rerender();
+        };
+      });
+
+      // Sub-channels CRUD
+      root.querySelector("#tvAddLocalCh")?.addEventListener("click", async () => {
+        const next = [...(S.state?.chronicle?.channels || []), { id: `ch_${Date.now().toString(36)}`, name: "本机中转副渠道", url: "http://127.0.0.1:8787/v1", key: S.localKeys[0]?.key || "", model: getAvailableModels()[0] || "", temperature: 0.25, maxTokens: 2048, timeoutSec: 120 }];
+        await saveStatePatch({ chronicle: { channels: next } });
+        rerender();
+      });
+      root.querySelector("#tvAddCustomCh")?.addEventListener("click", async () => {
+        const next = [...(S.state?.chronicle?.channels || []), { id: `ch_${Date.now().toString(36)}`, name: "自定义外部渠道", url: "https://api.openai.com/v1", key: "", model: "", temperature: 0.25, maxTokens: 2048, timeoutSec: 120 }];
+        await saveStatePatch({ chronicle: { channels: next } });
+        rerender();
+      });
+      root.querySelectorAll("[data-tvch-f]").forEach((el) => {
+        el.oninput = () => {
+          const ch = (S.state?.chronicle?.channels || []).find((x) => x.id === el.dataset.id);
+          if (ch) ch[el.dataset.tvchF] = el.value;
+        };
+      });
+      root.querySelectorAll("[data-tvch-save]").forEach((b) => {
+        b.onclick = async () => {
+          await saveStatePatch({ chronicle: { channels: S.state?.chronicle?.channels || [] } });
+          showToast("副渠道已保存", "ok");
+        };
+      });
+      root.querySelectorAll("[data-tvch-del]").forEach((b) => {
+        b.onclick = async () => {
+          const next = (S.state?.chronicle?.channels || []).filter((x) => x.id !== b.dataset.tvchDel);
+          await saveStatePatch({ chronicle: { channels: next } });
+          rerender();
+        };
+      });
+      root.querySelectorAll("[data-tvch-test]").forEach((b) => {
+        b.onclick = async () => {
+          const ch = (S.state?.chronicle?.channels || []).find((x) => x.id === b.dataset.tvchTest);
+          if (!ch) return;
+          const k = `ch:${ch.id}`;
+          S.apiTestState[k] = { busy: true, ok: false, msg: "测试中…" }; rerender();
+          try {
+            const r = await api("/api/tavern/api/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ kind: "chat", baseUrl: ch.url, apiKey: ch.key, model: ch.model }),
+            });
+            S.apiTestState[k] = r.ok ? { busy: false, ok: true, msg: `✓ 副渠道连通 · ${r.latencyMs}ms` } : { busy: false, ok: false, msg: `✕ ${r.error}` };
+          } catch (e) { S.apiTestState[k] = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+          rerender();
+        };
+      });
+
+      // Vector Embedding / Rerank API
+      root.querySelector("#tvVecUseLocal")?.addEventListener("click", () => {
+        const u = root.querySelector("#tvEmbUrl"), k = root.querySelector("#tvEmbKey"), m = root.querySelector("#tvEmbModel");
+        if (u) u.value = "http://127.0.0.1:11434/v1";
+        if (k) k.value = "ollama";
+        if (m) m.value = "bge-m3";
+        showToast("已填入本地 Ollama (bge-m3)，请点击保存", "ok");
+      });
+      root.querySelector("#tvSaveVecApiBtn")?.addEventListener("click", async () => {
         await saveStatePatch({
-          connection: {
-            model: root.querySelector("#tvSetModel")?.value || "",
-            apiKey: root.querySelector("#tvSetKey")?.value || "",
-            stream: !!root.querySelector("#tvSetStream")?.checked,
+          chronicle: {
+            vector: {
+              embedding: {
+                url: (root.querySelector("#tvEmbUrl")?.value || "http://127.0.0.1:11434/v1").trim(),
+                key: (root.querySelector("#tvEmbKey")?.value || "").trim(),
+                model: (root.querySelector("#tvEmbModel")?.value || "bge-m3").trim(),
+              },
+              rerank: {
+                url: (root.querySelector("#tvRrkUrl")?.value || "").trim(),
+                key: (root.querySelector("#tvRrkKey")?.value || "").trim(),
+                model: (root.querySelector("#tvRrkModel")?.value || "").trim(),
+              },
+            },
           },
         });
-        showToast("酒馆生成设置已保存", "ok");
+        showToast("向量与精排 API 配置已保存", "ok");
+      });
+      root.querySelector("#tvTestEmbBtn")?.addEventListener("click", async () => {
+        const baseUrl = (root.querySelector("#tvEmbUrl")?.value || "http://127.0.0.1:11434/v1").trim();
+        const apiKey = (root.querySelector("#tvEmbKey")?.value || "").trim();
+        const model = (root.querySelector("#tvEmbModel")?.value || "bge-m3").trim();
+        S.apiTestState.embed = { busy: true, ok: false, msg: "正在测试 Embedding…" }; rerender();
+        try {
+          const r = await api("/api/tavern/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "embed", baseUrl, apiKey, model }),
+          });
+          S.apiTestState.embed = r.ok ? { busy: false, ok: true, msg: `✓ 嵌入正常 · ${r.dim}维 · ${r.latencyMs}ms` } : { busy: false, ok: false, msg: `✕ ${r.error}` };
+        } catch (e) { S.apiTestState.embed = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+        rerender();
+      });
+      root.querySelector("#tvTestRrkBtn")?.addEventListener("click", async () => {
+        const baseUrl = (root.querySelector("#tvRrkUrl")?.value || "").trim();
+        if (!baseUrl) { S.apiTestState.rerank = { busy: false, ok: true, msg: "未填写精排地址，将自动使用向量相似度排序" }; rerender(); return; }
+        const apiKey = (root.querySelector("#tvRrkKey")?.value || "").trim();
+        const model = (root.querySelector("#tvRrkModel")?.value || "").trim();
+        S.apiTestState.rerank = { busy: true, ok: false, msg: "正在测试 Rerank…" }; rerender();
+        try {
+          const r = await api("/api/tavern/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "rerank", baseUrl, apiKey, model }),
+          });
+          S.apiTestState.rerank = r.ok ? { busy: false, ok: true, msg: `✓ Rerank 正常 · ${r.latencyMs}ms` } : { busy: false, ok: false, msg: `✕ ${r.error}` };
+        } catch (e) { S.apiTestState.rerank = { busy: false, ok: false, msg: `✕ ${e.message}` }; }
+        rerender();
+      });
+
+      // Painter API
+      root.querySelectorAll("[data-tv-pchan]").forEach((b) => {
+        b.onclick = async () => { await saveStatePatch({ painter: { channel: b.dataset.tvPchan } }); rerender(); };
+      });
+      root.querySelector("#tvSavePainterApiBtn")?.addEventListener("click", async () => {
+        const cur = S.state?.painter || {};
+        const ch = cur.channel || "openai";
+        const patch = { channel: ch };
+        if (ch === "comfyui") {
+          patch.comfyUrl = root.querySelector("#tvPaintComfyUrl")?.value || cur.comfyUrl;
+          patch.comfyMode = root.querySelector("#tvPaintComfyMode")?.value || cur.comfyMode;
+          patch.comfyCheckpoint = root.querySelector("#tvPaintComfyCkpt")?.value || "";
+          patch.comfyWorkflows = [{ id: "default", name: "默认工作流", json: root.querySelector("#tvPaintComfyWf")?.value || "", aspectMode: cur.aspectMode || "auto", naturalLang: true }];
+        } else if (ch === "novelai") {
+          patch.naiEndpoints = [{ id: "official", name: "NovelAI", url: root.querySelector("#tvPaintNaiUrl")?.value || "", key: root.querySelector("#tvPaintNaiKey")?.value || "", concurrency: 1 }];
+          patch.naiPresets = [{ ...(cur.naiPresets?.[0] || { id: "default", name: "默认方案", endpointId: "official", model: "nai-diffusion-4-5-full" }), artistTags: root.querySelector("#tvPaintNaiArtist")?.value || "" }];
+        } else {
+          patch.openaiBaseUrl = root.querySelector("#tvPaintOaiUrl")?.value || cur.openaiBaseUrl;
+          patch.openaiModel = root.querySelector("#tvPaintOaiModel")?.value || cur.openaiModel;
+          patch.openaiApiKey = root.querySelector("#tvPaintOaiKey")?.value || "";
+        }
+        await saveStatePatch({ painter: patch });
+        showToast("星绘工坊生图 API 已保存", "ok");
+      });
+      root.querySelector("#tvTestPaintApiBtn")?.addEventListener("click", async () => {
+        const promptText = prompt("输入试绘英文提示词：", "1girl, silver hair, starry sky, anime style, masterpiece");
+        if (!promptText) return;
+        S.paintBusy = true; rerender();
+        try {
+          const res = await api("/api/tavern/image/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ prompt: promptText }),
+          });
+          showToast(`✦ 试绘成功：${res.file}`, "ok");
+          if (res.url) window.open(res.url, "_blank");
+        } catch (e) { showToast("试绘失败：" + e.message, "err"); }
+        finally { S.paintBusy = false; rerender(); }
+      });
+
+      // Engines & Startup Toggles Tab
+      root.querySelector("#tvVecStart")?.addEventListener("click", async () => {
+        S.vecBusy = true; rerender();
+        try {
+          const folderId = root.querySelector("#tvVecFolderSel")?.value || S.vecStatus?.activeFolder || "surfcore";
+          const r = await api("/api/tavern/vector-runtime/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ folderId }),
+          });
+          showToast(r.message || "向量引擎已启动", "ok");
+          await refreshVecStatus(false);
+        } catch (e) { showToast("启动失败：" + e.message, "err"); }
+        finally { S.vecBusy = false; rerender(); }
+      });
+      root.querySelector("#tvVecStop")?.addEventListener("click", async () => {
+        S.vecBusy = true; rerender();
+        try {
+          await api("/api/tavern/vector-runtime/stop", { method: "POST" });
+          showToast("向量引擎已关闭", "ok");
+          await refreshVecStatus(false);
+        } catch (e) { showToast("关闭失败：" + e.message, "err"); }
+        finally { S.vecBusy = false; rerender(); }
+      });
+      root.querySelector("#tvVecRefresh")?.addEventListener("click", async () => {
+        await refreshVecStatus(true);
+        showToast("已刷新向量引擎状态", "ok");
+      });
+      root.querySelector("#tvVecFolderSel")?.addEventListener("change", async (e) => {
+        await saveStatePatch({ chronicle: { vector: { activeRuntimeFolder: e.target.value } } });
+        await refreshVecStatus(true);
+      });
+      root.querySelector("#tvVecAddFolderToggle")?.addEventListener("click", () => { S.showAddVecFolder = !S.showAddVecFolder; rerender(); });
+      root.querySelector("#tvNewDirCancel")?.addEventListener("click", () => { S.showAddVecFolder = false; rerender(); });
+      root.querySelector("#tvNewDirConfirm")?.addEventListener("click", async () => {
+        const name = (root.querySelector("#tvNewDirName")?.value || "").trim();
+        const dirPath = (root.querySelector("#tvNewDirPath")?.value || "").trim();
+        const model = (root.querySelector("#tvNewDirModel")?.value || "bge-m3").trim();
+        if (!dirPath) { showToast("请填写文件夹路径", "err"); return; }
+        try {
+          await api("/api/tavern/vector-runtime/folders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: name || "自定义向量目录", path: dirPath, model }),
+          });
+          S.showAddVecFolder = false;
+          await refreshVecStatus(true);
+          showToast("已添加向量模型目录", "ok");
+        } catch (e) { showToast("添加失败：" + e.message, "err"); }
+      });
+      root.querySelector("#tvVecDelFolder")?.addEventListener("click", async () => {
+        const id = root.querySelector("#tvVecFolderSel")?.value;
+        if (!id) return;
+        await api(`/api/tavern/vector-runtime/folders/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await refreshVecStatus(true);
+        showToast("已移除目录", "ok");
+      });
+      root.querySelector("#tvEngVecRebuild")?.addEventListener("click", () => {
+        window.TavernMemory?.rebuildVectorIndex?.(S);
+      });
+
+      // Module toggle checkboxes (instant save)
+      const bindToggle = (id, buildPatch, label) => {
+        root.querySelector(id)?.addEventListener("change", async (e) => {
+          await saveStatePatch(buildPatch(!!e.target.checked));
+          showToast(`${label}已${e.target.checked ? "开启" : "关闭"}`, "ok");
+        });
+      };
+      bindToggle("#tvEngChrVec", (v) => ({ chronicle: { vector: { enabled: v } } }), "星忆向量记忆召回");
+      bindToggle("#tvEngChrAuto", (v) => ({ chronicle: { autoSummaryEnabled: v } }), "聊天自动归档提炼");
+      bindToggle("#tvEngChrOnly", (v) => ({ chronicle: { summaryOnlyMode: v } }), "仅注入摘要模式");
+      bindToggle("#tvEngAsstEn", (v) => ({ assistant: { enabled: v } }), "哈基米助手核心引擎");
+      bindToggle("#tvEngAsstIframe", (v) => ({ assistant: { renderHtmlIframe: v } }), "沙箱 HTML 状态栏");
+      bindToggle("#tvEngAsstSlash", (v) => ({ assistant: { slashCommands: v } }), "Slash 命令");
+      bindToggle("#tvEngAsstMacro", (v) => ({ assistant: { macros: v } }), "动态宏替换");
+      bindToggle("#tvEngAsstThink", (v) => ({ assistant: { thinkFold: v } }), "自动折叠思考过程");
+      bindToggle("#tvEngPaintAuto", (v) => ({ painter: { autoIllustrate: v } }), "回复后自动分镜配图");
+      bindToggle("#tvEngStAuto", (v) => ({ statusHud: { autoSync: v } }), "角色状态栏自动同步");
+      bindToggle("#tvEngRetryErr", (v) => ({ toolbox: { retryOnError: v } }), "错误自动重试");
+      bindToggle("#tvEngRetryBl", (v) => ({ toolbox: { retryOnBlacklist: v } }), "黑名单自动重试");
+      bindToggle("#tvEngFloorMgr", (v) => ({ toolbox: { floorManagerEnabled: v } }), "楼层批量管理器");
+      bindToggle("#tvEngSound", (v) => ({ toolbox: { soundEnabled: v } }), "生成完成提示音");
+      bindToggle("#tvEngAutoPrune", (v) => ({ toolbox: { backupAutoPrune: v } }), "预设自动备份清理");
+      root.querySelectorAll("[data-tv-eng-asp]").forEach((b) => {
+        b.onclick = async () => {
+          await saveStatePatch({ painter: { aspectMode: b.dataset.tvEngAsp } });
+          showToast("默认生图画幅已保存", "ok");
+          rerender();
+        };
       });
       root.querySelector("#tvAddPersona")?.addEventListener("click", async () => {
         const name = prompt("新建人设名称：");
@@ -2360,9 +3610,12 @@
     rerender,
     showToast,
     saveStatePatch,
+    getActiveConnection,
     getActiveModel,
     getApiHeaders,
     getActivePersona,
+    openSettingsTab,
+    refreshVecStatus,
     loadChatListForChar,
     saveCurrentChat,
     selectCharacter,

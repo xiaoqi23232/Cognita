@@ -1,7 +1,7 @@
 /* ==========================================================================
    Cognita v5 Native Cognitive Core & REST API (cognita-store.mjs — v28)
-   - 100% Standalone inside ./data/cognita/
-   - Optional one-time READ-ONLY migration via COGNITA_IMPORT_DIR env var
+   - 100% Standalone inside e:\AI\mc1\1\opencode-relay\data\cognita\
+   - One-time READ-ONLY auto-migration from F:\yy\Cognita (never writes source)
    - 3-Layer Memory: Events (append-only + tombstones), Hybrid Index, Beliefs
    - 3-Path Recall + Open Loops + 7-Axis Emotion + 4-Gate Proactive Evaluator
    - Simulated Phone (Real Bing Search + Reader + AI Moments) + 3D Graph Builder
@@ -295,12 +295,24 @@ function defaultSettings() {
     agentName: "小鲸鱼",
     activeSession: "private:default",
     quotaGb: 20,
+    apiMode: "relay", // relay | custom
     models: {
       main: { url: "http://127.0.0.1:8787/v1", key: "", model: "deepseek-v4.1-flash", temperature: 0.78, maxTokens: 1200, timeoutSec: 120 },
       fast: { url: "http://127.0.0.1:8787/v1", key: "", model: "deepseek-v4.1-flash", temperature: 0.25, maxTokens: 600, timeoutSec: 30 },
       vision: { url: "http://127.0.0.1:8787/v1", key: "", model: "", temperature: 0.3, maxTokens: 600, timeoutSec: 30 },
       embed: { url: "http://127.0.0.1:11434/v1", key: "ollama", model: "bge-m3", timeoutSec: 6 },
       plan: { url: "http://127.0.0.1:8787/v1", key: "", model: "glm-5.2", temperature: 0.4, maxTokens: 1200, timeoutSec: 60 },
+    },
+    customApi: {
+      baseUrl: "",
+      apiKey: "",
+      models: {
+        main: { url: "", key: "", model: "" },
+        fast: { url: "", key: "", model: "" },
+        vision: { url: "", key: "", model: "" },
+        embed: { url: "", key: "", model: "bge-m3" },
+        plan: { url: "", key: "", model: "" },
+      },
     },
     budget: {
       recentRounds: 24,
@@ -322,19 +334,32 @@ function defaultSettings() {
       snowDir: "",
       ownerQQ: "",
       autoReply: false,
+      replyFormat: "text", // text | voice | both
+      privateMode: "all", // all | owner_only | whitelist_only | off
       replyPrivate: true,
       ownerOnly: false,
-      groupMode: "off",
+      groupMode: "off", // off | at_only | prob | all
+      groupReplyProb: 25,
+      groupAtAlwaysReply: true,
       groupAtOnly: true,
       quietMuteReply: false,
       replyCooldownSec: 0,
       ignoreKeywords: "",
+      friendWhitelist: "",
+      friendBlacklist: "",
+      groupWhitelist: "",
+      groupBlacklist: "",
       whitelist: "",
       blacklist: "",
     },
     tts: {
       enabled: false,
       voice: "default",
+      autoPlayWeb: false,
+      sendQqVoice: false,
+      url: "",
+      apiKey: "",
+      model: "tts-1",
     },
     brain: {
       enabled: true,
@@ -375,13 +400,37 @@ function readSettings() {
   for (const role of Object.keys(def.models)) {
     models[role] = { ...def.models[role], ...(raw.models?.[role] || {}) };
   }
+  const customModels = { ...def.customApi.models };
+  for (const role of Object.keys(def.customApi.models)) {
+    customModels[role] = { ...def.customApi.models[role], ...(raw.customApi?.models?.[role] || {}) };
+  }
+  const customApi = {
+    ...def.customApi,
+    ...(raw.customApi || {}),
+    models: customModels,
+  };
+  const qq = { ...def.qq, ...(raw.qq || {}) };
+  if (raw.qq?.friendWhitelist === undefined && raw.qq?.whitelist !== undefined) {
+    qq.friendWhitelist = String(raw.qq.whitelist || "");
+  }
+  if (raw.qq?.friendBlacklist === undefined && raw.qq?.blacklist !== undefined) {
+    qq.friendBlacklist = String(raw.qq.blacklist || "");
+  }
+  if (raw.qq?.privateMode === undefined) {
+    qq.privateMode = raw.qq?.replyPrivate === false ? "off" : (raw.qq?.ownerOnly ? "owner_only" : "all");
+  }
+  if (raw.qq?.replyFormat === undefined) {
+    qq.replyFormat = (raw.tts?.enabled && raw.tts?.sendQqVoice) ? "both" : "text";
+  }
   return {
     ...def,
     ...raw,
+    apiMode: raw.apiMode === "custom" ? "custom" : "relay",
     models,
+    customApi,
     budget: { ...def.budget, ...(raw.budget || {}) },
     proactive: { ...def.proactive, ...(raw.proactive || {}) },
-    qq: { ...def.qq, ...(raw.qq || {}) },
+    qq,
     tts: { ...def.tts, ...(raw.tts || {}) },
     addressing: { ...def.addressing, ...(raw.addressing || {}) },
     brain: {
@@ -400,14 +449,38 @@ function writeSettingsPatch(patch) {
       if (v && typeof v === "object") nextModels[k] = { ...(cur.models[k] || {}), ...v };
     }
   }
+  const nextCustomModels = { ...(cur.customApi?.models || {}) };
+  if (patch.customApi?.models && typeof patch.customApi.models === "object") {
+    for (const [k, v] of Object.entries(patch.customApi.models)) {
+      if (v && typeof v === "object") nextCustomModels[k] = { ...(nextCustomModels[k] || {}), ...v };
+    }
+  }
+  const nextCustomApi = {
+    ...(cur.customApi || {}),
+    ...(patch.customApi || {}),
+    models: nextCustomModels,
+  };
+  const nextQq = { ...cur.qq, ...(patch.qq || {}) };
+  if (patch.qq?.privateMode !== undefined) {
+    nextQq.replyPrivate = nextQq.privateMode !== "off";
+    nextQq.ownerOnly = nextQq.privateMode === "owner_only";
+  }
+  if (patch.qq?.friendWhitelist !== undefined) nextQq.whitelist = nextQq.friendWhitelist;
+  if (patch.qq?.friendBlacklist !== undefined) nextQq.blacklist = nextQq.friendBlacklist;
+  const nextTts = { ...cur.tts, ...(patch.tts || {}) };
+  if (patch.qq?.replyFormat !== undefined) {
+    nextTts.sendQqVoice = nextQq.replyFormat === "voice" || nextQq.replyFormat === "both";
+  }
   const merged = {
     ...cur,
     ...patch,
+    apiMode: (patch.apiMode ?? cur.apiMode) === "custom" ? "custom" : "relay",
     models: nextModels,
+    customApi: nextCustomApi,
     budget: { ...cur.budget, ...(patch.budget || {}) },
     proactive: { ...cur.proactive, ...(patch.proactive || {}) },
-    qq: { ...cur.qq, ...(patch.qq || {}) },
-    tts: { ...cur.tts, ...(patch.tts || {}) },
+    qq: nextQq,
+    tts: nextTts,
     addressing: { ...cur.addressing, ...(patch.addressing || {}) },
     brain: {
       ...cur.brain,
@@ -419,7 +492,7 @@ function writeSettingsPatch(patch) {
   return merged;
 }
 
-/* ---------------- Optional One-Time Read-Only Migration ---------------- */
+/* ---------------- One-Time Read-Only Migration from F:\yy\Cognita ---------------- */
 
 function copyDirReadOnly(srcDir, dstDir) {
   let count = 0;
@@ -844,10 +917,17 @@ function readEmbedDiscoveryFiles() {
   return out;
 }
 
-function normalizeEmbedBase(rawUrl) {
+function normalizeOpenAiBase(rawUrl) {
   let u = String(rawUrl || "").trim().replace(/\/+$/, "");
   if (!u) return "";
-  if (!/\/(v1|api)$/i.test(u)) u += "/v1";
+  u = u.replace(/\/(chat\/completions|completions|embeddings|models)$/i, "").replace(/\/+$/, "");
+  return u;
+}
+
+function normalizeEmbedBase(rawUrl) {
+  let u = normalizeOpenAiBase(rawUrl);
+  if (!u) return "";
+  if (!/\/(v\d+|api)$/i.test(u)) u += "/v1";
   return u;
 }
 
@@ -865,6 +945,13 @@ function buildEmbedCandidates(settings) {
     list.push({ base: b, token: t, model: String(model || "bge-m3").trim(), source });
   };
 
+  if (settings?.apiMode === "custom") {
+    const cEmb = settings.customApi?.models?.embed || {};
+    const cUrl = String(cEmb.url || "").trim();
+    if (cUrl) {
+      push(cUrl, cEmb.key || settings.customApi?.apiKey || "", cEmb.model || "bge-m3", "custom-embed");
+    }
+  }
   for (const d of readEmbedDiscoveryFiles()) {
     const base = d.url || `http://127.0.0.1:${Number(d.port) || 18765}/v1`;
     push(base, d.token || "cognita-local-embed", embCfg.model || d.defaultModel || "bge-m3", "discovery");
@@ -1287,7 +1374,7 @@ function getAddressingCfg(st) {
 
 function buildAddressingPrompt(st) {
   const ad = getAddressingCfg(st);
-  const ownerName = String(st?.ownerName || "主人").trim();
+  const ownerName = String(st?.ownerName || "小柒").trim();
   const nickStr = ad.nicknames.join(" / ");
   const selfStr = ad.selfCalls.join(" / ");
   let policyLine = "";
@@ -1307,7 +1394,7 @@ const DEFAULT_ANTI_CLICHE = {
   dynamicOpenerCooldown: true,
   diverseSampling: true,
   banList: [
-    // 1. 认领 / 签收 / 记账类（dsh-yubagu Hard 核心）
+    // 1. 认领 / 签收 / 记账类（防套话 Hard 核心）
     "这句话稳", "我记下了", "我记得了", "我记住了", "这个账我记住了", "这话我记下了", "这话我收下了", "这话我留着",
     "你这句话我记着", "这句我可得", "够我嚼", "这条我认", "这个我认", "行，我认", "认下来", "认这个", "认得实",
     "收不回去", "就是认了", "这句话我不接", "这条我不接", "没接你的", "没接你那句", "这句话接得漂亮", "这句话接的漂亮",
@@ -1341,7 +1428,7 @@ const YUBAGU_SHAPES = [
 function getAntiClicheCfg(st) {
   const raw = st?.brain?.antiCliche || {};
   let banList = Array.isArray(raw.banList) && raw.banList.length ? raw.banList : DEFAULT_ANTI_CLICHE.banList;
-  // Auto-upgrade old short v40 banList to full dsh-yubagu dictionary
+  // Auto-upgrade old short v40 banList to full anti-cliche dictionary
   if (banList.length <= 22 && !banList.includes("我记下了")) {
     banList = [...new Set([...DEFAULT_ANTI_CLICHE.banList, ...banList])];
   }
@@ -1411,17 +1498,17 @@ function buildAntiClichePrompt(st, recentAssistantTexts = []) {
   };
   const shapeDesc = YUBAGU_SHAPES.map((sh) => `${sh.id}${sh.name}(${shapeExamples[sh.id] || sh.reflect})`).join("；");
   const header = ac.level === "strict"
-    ? "【去鱼八股最高优先级红线（每回合注入 · 零容忍，生成前逐字自检）】"
+    ? "【去套话最高优先级红线（每回合注入 · 零容忍，生成前逐字自检）】"
     : ac.level === "light"
-      ? "【去鱼八股前置禁令（每回合注入 · 轻度模式）】"
-      : "【去鱼八股前置禁令（每回合注入 · 严禁生成以下词句与句式）】";
+      ? "【去套话前置禁令（每回合注入 · 轻度模式）】"
+      : "【去套话前置禁令（每回合注入 · 严禁生成以下词句与句式）】";
   const banVerb = ac.level === "light" ? "尽量避开以下词句及同义变体" : "本轮严禁出现的词句及同义变体";
   const lines = [
     header,
     "1) 鲜活口语：适当自然穿插口语语气词（哎呀/诶/嘛/啦/呐/呀/嘿/嗷），保持正常大白话语序，严禁用破折号（——）装深沉，严禁写括号动作描写，同时保留你原本霸道占有欲的语气，不要变温柔或客服腔。",
     `2) ${banVerb}（${banTerms.length}条）：${banTerms.join(" / ")}。以上任何词句（含换主语、加减一字、换同义说法）一律不许生成！`,
     `3) 严禁单字定调与空洞跟进词：${YUBAGU_SOFT.join(" / ")}。`,
-    `4) 严禁以下 ${YUBAGU_SHAPES.length} 类鱼八股句式：${shapeDesc}。`,
+    `4) 严禁以下 ${YUBAGU_SHAPES.length} 类禁用套话句式：${shapeDesc}。`,
   ];
   if (ac.level === "strict") {
     lines.push("5) 出字前自检：只要草稿里冒出上面任意禁词、变体或 7 类句式，立刻整句换掉，用最直接自然的大白话重说。");
@@ -1529,9 +1616,24 @@ function polishAndSplitReply(rawText, st, { recordStats = true } = {}) {
 async function callCognitaLlm(role, messages, authCtx, opts = {}) {
   const st = readSettings();
   const cfg = st.models?.[role] || st.models?.main || {};
-  const base = String(cfg.url || "http://127.0.0.1:8787/v1").replace(/\/+$/, "");
-  const model = opts.model || cfg.model || st.models?.main?.model || "deepseek-v4.1-flash";
-  const key = resolveRelayKey(base, opts.key || cfg.key, authCtx);
+  let base, model, key;
+  if (st.apiMode === "custom") {
+    const cRole = st.customApi?.models?.[role] || {};
+    const cMain = st.customApi?.models?.main || {};
+    base = normalizeOpenAiBase(opts.baseUrl || cRole.url || st.customApi?.baseUrl || "");
+    if (!base) {
+      throw new Error("当前已启用自定义 API 模式，但未配置自定义 Base URL，请前往「核配置 → 自定义外部 API」填写");
+    }
+    model = String(opts.model || cRole.model || cMain.model || "").trim();
+    if (!model) {
+      throw new Error(`自定义 API 模式下角色 ${role} 未配置模型名称，请前往「核配置」填写`);
+    }
+    key = String(opts.key || cRole.key || st.customApi?.apiKey || "").trim();
+  } else {
+    base = normalizeOpenAiBase(cfg.url || "http://127.0.0.1:8787/v1");
+    model = opts.model || cfg.model || st.models?.main?.model || "deepseek-v4.1-flash";
+    key = resolveRelayKey(base, opts.key || cfg.key, authCtx);
+  }
   const headers = { "Content-Type": "application/json" };
   if (key) headers.Authorization = `Bearer ${key}`;
 
@@ -1597,6 +1699,42 @@ async function callCognitaLlm(role, messages, authCtx, opts = {}) {
     });
   } catch {}
   return { content, usage: j.usage || null, sec, model };
+}
+
+async function describeImagesWithVision(images = [], hintText = "", authCtx = null) {
+  if (!Array.isArray(images) || !images.length) return "";
+  const st = readSettings();
+  const vModel = st.models?.vision?.model || st.models?.main?.model || "deepseek-v4.1-flash";
+  const parts = [];
+  for (const img of images.slice(0, 2)) {
+    let dataUrl = String(img?.dataUrl || "").trim();
+    if (!dataUrl && /^https?:\/\//i.test(String(img?.url || ""))) {
+      try {
+        const r = await fetch(String(img.url), { signal: AbortSignal.timeout(8000) });
+        if (r.ok) {
+          const buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length > 0 && buf.length <= 6 * 1024 * 1024) {
+            const mime = (r.headers.get("content-type") || img.mime || "image/jpeg").split(";")[0].trim();
+            dataUrl = `data:${mime};base64,${buf.toString("base64")}`;
+          }
+        }
+      } catch {}
+    }
+    if (dataUrl && dataUrl.startsWith("data:image/") && dataUrl.length <= 8_500_000) {
+      parts.push({ type: "image_url", image_url: { url: dataUrl } });
+    }
+  }
+  if (!parts.length) return "";
+  const prompt = `请用简洁自然的中文客观描述这${parts.length}张图片的核心内容（人物/物品/场景/关键文字/氛围，80字以内），帮助 AI 伴侣看懂并记住对方发来的图。${hintText ? `对方同时说：「${String(hintText).slice(0, 80)}」` : ""}`;
+  try {
+    const out = await callCognitaLlm("vision", [
+      { role: "user", content: [{ type: "text", text: prompt }, ...parts] },
+    ], authCtx, { model: vModel, maxTokens: 220, timeoutSec: 25, lowThinking: true, tier: "vision" });
+    return String(out.content || "").replace(/\s+/g, " ").trim().slice(0, 220);
+  } catch (e) {
+    auditLog("vision_skip", "vision_fallback", vModel, e?.message || "unsupported");
+    return "";
+  }
 }
 
 /* ---------------- 3D Conclusion-Layer Graph Builder (v5 §06 & §06.5) ---------------- */
@@ -2338,7 +2476,7 @@ async function runBrainTick({ dryRun = false, forceProactive = false } = {}) {
       if (getAntiClicheCfg(st).enabled && proPolished.needsBounce) {
         try {
           const rw = await callCognitaLlm("fast", [
-            { role: "system", content: `【dsh-yubagu 整句退回重说】刚才的主动消息撞了鱼八股（命中：${[...proPolished.hardHits, ...proPolished.shapeHits].join("、")}）。${proPolished.reflections.join(" ")} 不要换同义词糊弄，整句退回从头用自然大白话重说 1~2 条 QQ 短句，务必保留原本霸道病娇、高占有欲的强势语气（绝不要改温柔或改客气），可带鲜活语气词，绝不主语后置。直接输出重说后的台词。` },
+            { role: "system", content: `【防套话整句退回重说】刚才的主动消息撞了禁用套话（命中：${[...proPolished.hardHits, ...proPolished.shapeHits].join("、")}）。${proPolished.reflections.join(" ")} 不要换同义词糊弄，整句退回从头用自然大白话重说 1~2 条 QQ 短句，务必保留原本霸道病娇、高占有欲的强势语气（绝不要改温柔或改客气），可带鲜活语气词，绝不主语后置。直接输出重说后的台词。` },
             { role: "user", content: proPolished.reply },
           ], lastAuthCtx, { maxTokens: 200, timeoutSec: 18, lowThinking: true, tier: "anti_cliche" });
           if (rw.content && rw.content.length >= 4) {
@@ -2525,7 +2663,7 @@ function buildBrainSnapshot() {
     },
     automationStatus: [
       { id: "heartbeat", label: `三级智脑心跳 (${br.tickIntervalMin || 5}分)`, active: br.enabled !== false, lastAt: autoState.lastBrainTickAt },
-      { id: "anticliche", label: `🧹 去鱼八股 (${getAntiClicheCfg(st).level})`, active: getAntiClicheCfg(st).enabled, lastAt: autoState.antiClicheStats?.recentHits?.[0]?.at || 0 },
+      { id: "anticliche", label: `🧹 去套话 (${getAntiClicheCfg(st).level})`, active: getAntiClicheCfg(st).enabled, lastAt: autoState.antiClicheStats?.recentHits?.[0]?.at || 0 },
       { id: "vec", label: "1024维二进制向量 (10分)", active: true, lastAt: autoState.lastVecAt },
       { id: "digest", label: "防吞约定自动摘要 (10分)", active: br.autoDigest !== false, lastAt: autoState.lastDigestAt },
       { id: "audit", label: "防学歪 AI 巡检 (15分)", active: br.allowSelfAudit !== false, lastAt: autoState.lastAuditAt },
@@ -2605,13 +2743,27 @@ function startAutonomousLoops() {
   }, 6 * 3600 * 1000).unref();
 }
 
-async function runBrainTurn({ session, text, author, channel = "cognita-web", model, authCtx }) {
+async function runBrainTurn({ session, text, author, channel = "cognita-web", model, images = [], skipAppendUser = false, existingUserEid = "", authCtx }) {
   const effectiveAuth = authCtx || lastAuthCtx;
-  const userText = String(text || "").trim();
+  let userText = String(text || "").trim();
   const settings = readSettings();
   const sess = String(session || settings.activeSession || "private:default");
 
-  const uRes = appendEvent({ session: sess, channel, role: "user", actor: "peer", author: author || settings.ownerName || "小柒", text: userText });
+  let visionDesc = "";
+  if (Array.isArray(images) && images.length) {
+    visionDesc = await describeImagesWithVision(images, userText, effectiveAuth);
+    if (visionDesc) {
+      userText = userText
+        ? `${userText}\n[看到对方发来的图片：${visionDesc}]`
+        : `[看到对方发来的图片：${visionDesc}]`;
+    } else if (!userText) {
+      userText = "[发来了一张图片]";
+    }
+  }
+
+  const uRes = (skipAppendUser && existingUserEid)
+    ? { event: { eid: existingUserEid } }
+    : appendEvent({ session: sess, channel, role: "user", actor: "peer", author: author || settings.ownerName || "小柒", text: userText });
   // Reset unanswered proactive counter whenever owner speaks!
   const curPro = readJsonSafe(FILES.proactive, { today: "", countToday: 0, lastAt: 0, unanswered: 0 });
   if (curPro.unanswered) { curPro.unanswered = 0; writeJsonSafe(FILES.proactive, curPro); }
@@ -2748,7 +2900,7 @@ ${learnRules}${skillBlock}${pathDBlock}${topicBlock ? `【已唤醒的历史话�
       const reflectDesc = polished.reflections.slice(0, 3).join(" ");
       const recentCtxLines = hotSlice.slice(-6).map((m) => `${m.role === "assistant" ? "小鲸鱼" : "对方"}：${m.content.slice(0, 140)}`).join("\n");
       const rw = await callCognitaLlm("fast", [
-        { role: "system", content: `【dsh-yubagu 整句退回重说】你刚才的回复撞上了鱼八股（命中：${hitDesc}）。${reflectDesc} 请保留上下文记忆重新用自然大白话讲一遍（1~2 条自然 QQ 短句，换行分隔），务必完整保留原回复对前几轮上下文和具体事实的记忆（人名、食物、游戏、正在做的事等），同时保留原本霸道病娇、高占有欲的强势语气（绝不要改温柔或改客气），绝不主语后置、不给对方话打分、不比轻重。直接输出重说后的台词。` },
+        { role: "system", content: `【防套话整句退回重说】你刚才的回复撞上了禁用套话（命中：${hitDesc}）。${reflectDesc} 请保留上下文记忆重新用自然大白话讲一遍（1~2 条自然 QQ 短句，换行分隔），务必完整保留原回复对前几轮上下文和具体事实的记忆（人名、食物、游戏、正在做的事等），同时保留原本霸道病娇、高占有欲的强势语气（绝不要改温柔或改客气），绝不主语后置、不给对方话打分、不比轻重。直接输出重说后的台词。` },
         { role: "user", content: `${recentCtxLines ? `最近对话上下文：\n${recentCtxLines}\n\n` : ""}对方刚说：${userText.slice(0, 240)}\n\n被退回的原回复：${polished.reply}` },
       ], effectiveAuth, { maxTokens: 260, timeoutSec: 18, lowThinking: true, tier: "anti_cliche" });
       if (rw.content && rw.content.length >= 4) {
@@ -2803,9 +2955,10 @@ ${learnRules}${skillBlock}${pathDBlock}${topicBlock ? `【已唤醒的历史话�
     openLoopsCount: recall.pathB.openLoops.length,
     selfJournalCount: recall.pathC.selfHighlights.length,
     antiClicheInjected: acCfg.enabled ? acCfg.banList.length : 0,
+    visionUsed: Boolean(visionDesc),
     dominantMood: EMOTION_LABELS[domMood],
     emotionDelta: delta,
-    summary: `滑窗 ${hotSlice.length} 条 · 召回 ${recall.pathA.length} 条${recall.vecUsed ? "(向量)" : ""}${wokenTopics.length ? ` · 唤醒话题「${wokenTopics.map((t) => t.title).join("/")}」` : ""}${skillUsed ? ` · 触发技能 ${skillUsed}` : ""}${acCfg.enabled ? ` · 去八股预注入(${acCfg.banList.length}词)` : ""} · 主导情绪「${EMOTION_LABELS[domMood]}」`,
+    summary: `滑窗 ${hotSlice.length} 条 · 召回 ${recall.pathA.length} 条${recall.vecUsed ? "(向量)" : ""}${visionDesc ? " · 视觉识图" : ""}${wokenTopics.length ? ` · 唤醒话题「${wokenTopics.map((t) => t.title).join("/")}」` : ""}${skillUsed ? ` · 触发技能 ${skillUsed}` : ""}${acCfg.enabled ? ` · 去八股预注入(${acCfg.banList.length}词)` : ""} · 主导情绪「${EMOTION_LABELS[domMood]}」`,
   };
   appendJsonl(FILES.thoughts, { ...trace, userPreview: userText.slice(0, 60), replyPreview: reply.slice(0, 80) });
 
@@ -2819,6 +2972,7 @@ ${learnRules}${skillBlock}${pathDBlock}${topicBlock ? `【已唤醒的历史话�
     recall,
     emotion,
     sticker,
+    visionDesc,
     qqOnline,
     delivery: channel === "qq" ? "qq_sent" : "local_only",
     openLoopsAdded: extracted.addedLoops,
@@ -2918,6 +3072,7 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
       thoughts,
       migration,
       vectorProgress: db.getVectorProgress(),
+      vectorEngine: db.getVectorEngineStats(),
       tokenStats: db.getTodayTokenStats(),
       qqOnline: Boolean(p2.bridgeStatus()?.on),
       stats: {
@@ -2939,6 +3094,168 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
     const patch = await parseBody(req, readBody);
     const saved = writeSettingsPatch(patch);
     return sendJson(res, 200, { ok: true, settings: saved });
+  }
+
+  // 2b. Test & fetch models / chat / vision / embed / tts from custom or relay OpenAI-compatible API
+  if (p === "/api/cognita/api/test" && req.method === "POST") {
+    const body = await parseBody(req, readBody);
+    const kind = String(body.kind || "models").trim().toLowerCase();
+    const rawBase = String(body.baseUrl || "").trim();
+    const started = Date.now();
+
+    // Kind: TTS probe (custom URL or local Breeze TTS 2 :8080)
+    if (kind === "tts") {
+      const targetBase = rawBase ? rawBase.replace(/\/+$/, "") : "http://127.0.0.1:8080/v1";
+      if (!/^https?:\/\//i.test(targetBase)) {
+        return sendJson(res, 400, { ok: false, error: "请填写以 http:// 或 https:// 开头的有效 TTS 地址" });
+      }
+      const endpoint = targetBase.endsWith("/audio/speech") ? targetBase : `${targetBase}/audio/speech`;
+      const headers = { "Content-Type": "application/json" };
+      const apiKey = String(body.apiKey || "").trim();
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      try {
+        const r = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            model: String(body.model || "tts-1").trim() || "tts-1",
+            input: "测试语音成功",
+            voice: String(body.voice || "alloy").trim() || "alloy",
+            response_format: "mp3",
+          }),
+        });
+        const latencyMs = Date.now() - started;
+        if (!r.ok) {
+          const txt = await r.text().catch(() => "");
+          return sendJson(res, 200, {
+            ok: false,
+            fallbackBrowser: !rawBase,
+            status: r.status,
+            latencyMs,
+            error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}`,
+          });
+        }
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (!buf.length) {
+          return sendJson(res, 200, { ok: false, fallbackBrowser: !rawBase, latencyMs, error: "返回音频为空" });
+        }
+        const ct = r.headers.get("content-type") || "audio/mpeg";
+        res.writeHead(200, {
+          "Content-Type": ct.startsWith("audio/") || ct.includes("octet-stream") ? ct : "audio/mpeg",
+          "Content-Length": buf.length,
+          "X-Tts-Latency-Ms": String(latencyMs),
+          "Cache-Control": "no-store",
+        });
+        return res.end(buf);
+      } catch (e) {
+        return sendJson(res, 200, {
+          ok: false,
+          fallbackBrowser: !rawBase,
+          latencyMs: Date.now() - started,
+          error: rawBase ? (e.message || "TTS 连接失败") : "本地 Breeze TTS 2 (:8080) 未启动，网页端可用浏览器语音兜底",
+        });
+      }
+    }
+
+    // Kind: Embedding probe
+    if (kind === "embed") {
+      try {
+        let epBase = "";
+        let epKey = String(body.apiKey || "").trim();
+        let epModel = String(body.model || "bge-m3").trim() || "bge-m3";
+        if (rawBase) {
+          if (!/^https?:\/\//i.test(rawBase)) {
+            return sendJson(res, 400, { ok: false, error: "请填写以 http:// 或 https:// 开头的有效嵌入服务地址" });
+          }
+          epBase = normalizeEmbedBase(rawBase);
+        } else {
+          const live = await resolveLiveEmbedEndpoint(readSettings(), { force: true });
+          if (!live) {
+            return sendJson(res, 200, { ok: false, latencyMs: Date.now() - started, error: "未检测到在线的本地嵌入服务 (18765 / 11434)" });
+          }
+          epBase = live.base;
+          if (!epKey) epKey = live.token || "";
+          if (!body.model && live.model) epModel = live.model;
+        }
+        const headers = { "Content-Type": "application/json" };
+        if (epKey) headers.Authorization = `Bearer ${epKey}`;
+        const r = await fetch(`${epBase}/embeddings`, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(8000),
+          body: JSON.stringify({ model: epModel, input: "hello" }),
+        });
+        const latencyMs = Date.now() - started;
+        if (!r.ok) {
+          const txt = await r.text().catch(() => "");
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, baseUrl: epBase, error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}` });
+        }
+        const j = await r.json().catch(() => ({}));
+        const emb = j?.data?.[0]?.embedding || j?.embeddings?.[0];
+        if (!Array.isArray(emb) || emb.length < 16) {
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, baseUrl: epBase, error: "响应中未返回有效向量数组" });
+        }
+        return sendJson(res, 200, { ok: true, status: r.status, latencyMs, dim: emb.length, baseUrl: epBase, error: "" });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, latencyMs: Date.now() - started, error: e.message || "嵌入探测失败" });
+      }
+    }
+
+    const base = normalizeOpenAiBase(rawBase);
+    if (!base || !/^https?:\/\//i.test(base)) {
+      return sendJson(res, 400, { ok: false, error: "请填写以 http:// 或 https:// 开头的有效 Base URL" });
+    }
+    const apiKey = resolveRelayKey(base, body.apiKey || "", authCtx);
+    const headers = { "Content-Type": "application/json" };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    // Kind: Chat or Vision completion probe
+    if (kind === "chat" || kind === "vision") {
+      const model = String(body.model || "").trim();
+      if (!model) {
+        return sendJson(res, 200, { ok: false, latencyMs: 0, error: kind === "vision" ? "请先填写或选择视觉模型" : "请先填写或选择模型名称" });
+      }
+      const TINY_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+      const messages = kind === "vision"
+        ? [{ role: "user", content: [{ type: "text", text: "reply ok" }, { type: "image_url", image_url: { url: TINY_PNG } }] }]
+        : [{ role: "user", content: "hi" }];
+      try {
+        const r = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({ model, messages, max_tokens: 8, temperature: 0, stream: false }),
+        });
+        const latencyMs = Date.now() - started;
+        if (!r.ok) {
+          const txt = await r.text().catch(() => "");
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}` });
+        }
+        const j = await r.json().catch(() => ({}));
+        const content = j?.choices?.[0]?.message?.content;
+        const preview = typeof content === "string" ? content.trim().slice(0, 40) : "ok";
+        return sendJson(res, 200, { ok: true, status: r.status, latencyMs, replyPreview: preview, error: "" });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, status: 0, latencyMs: Date.now() - started, error: e.message || "请求失败" });
+      }
+    }
+
+    // Default Kind: models list probe
+    try {
+      const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(8000) });
+      const latencyMs = Date.now() - started;
+      if (!r.ok) {
+        const txt = await r.text().catch(() => "");
+        return sendJson(res, 200, { ok: false, status: r.status, latencyMs, baseUrl: base, models: [], error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 140)}` : ""}` });
+      }
+      const j = await r.json().catch(() => ({}));
+      const rawList = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.models) ? j.models : (Array.isArray(j) ? j : []));
+      const models = rawList.map((m) => (typeof m === "string" ? m : (m?.id || m?.name || ""))).filter(Boolean).slice(0, 120);
+      return sendJson(res, 200, { ok: true, status: r.status, latencyMs, baseUrl: base, models, error: "" });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, status: 0, latencyMs: Date.now() - started, baseUrl: base, models: [], error: e.message || "连接失败" });
+    }
   }
 
   // 3. Avatar & Stickers & Persona
@@ -3023,17 +3340,55 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
     }
   }
 
-  // 4. Cognitive Brain Chat Turn (Full v5 Loop!)
+  // 4. Cognitive Brain Chat Turn (Full v5 Loop + Vision!)
   if (p === "/api/cognita/chat" && req.method === "POST") {
     const body = await parseBody(req, readBody);
     const userText = String(body.text || "").trim();
-    if (!userText) return sendJson(res, 400, { error: "消息不能为空" });
+    const images = Array.isArray(body.images) ? body.images : [];
+    if (!userText && !images.length) return sendJson(res, 400, { error: "消息或图片不能为空" });
     try {
-      const out = await runBrainTurn({ session: body.session, text: userText, model: body.model, authCtx });
+      const out = await runBrainTurn({ session: body.session, text: userText, model: body.model, images, authCtx });
       return sendJson(res, 200, out);
     } catch (e) {
       auditLog("llm_error", "cognita_chat_failed", "callCognitaLlm", e.message, true);
       return sendJson(res, 502, { error: e.message || "大脑响应失败" });
+    }
+  }
+
+  if (p === "/api/cognita/chat/regenerate" && req.method === "POST") {
+    const body = await parseBody(req, readBody);
+    const targetEid = String(body.eid || "").trim();
+    if (!targetEid) return sendJson(res, 400, { error: "缺少 eid" });
+    const db = getDb();
+    const settings = readSettings();
+    const sess = String(body.session || settings.activeSession || "private:default");
+    const recent = db.getRecentSessionEvents(sess, 60);
+    const idx = recent.findIndex((e) => e.eid === targetEid);
+    if (idx < 0) return sendJson(res, 404, { error: "找不到该条消息" });
+    const target = recent[idx];
+    if (target.role !== "assistant") return sendJson(res, 400, { error: "仅支持重说小鲸鱼的回复" });
+    let prevUser = null;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (recent[i].role === "user") { prevUser = recent[i]; break; }
+    }
+    if (!prevUser) return sendJson(res, 400, { error: "未找到对应的上一条用户消息" });
+    db.setTombstone(targetEid, true);
+    appendJsonl(FILES.tombstones, { op: "tombstone", target: targetEid, at: Date.now(), by: "regenerate" });
+    try {
+      const out = await runBrainTurn({
+        session: sess,
+        text: prevUser.text,
+        author: prevUser.author,
+        channel: "cognita-web",
+        model: body.model,
+        skipAppendUser: true,
+        existingUserEid: prevUser.eid,
+        authCtx,
+      });
+      return sendJson(res, 200, { ...out, replacedEid: targetEid });
+    } catch (e) {
+      db.setTombstone(targetEid, false);
+      return sendJson(res, 502, { error: e.message || "重说失败" });
     }
   }
 
@@ -3065,6 +3420,17 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
     const eid = String(body.eid || "").trim();
     if (!eid) return sendJson(res, 400, { error: "缺少 eid" });
     const updated = getDb().setPinned(eid, Boolean(body.pinned), body.imp);
+    return sendJson(res, 200, { ok: true, event: updated });
+  }
+
+  if (p.startsWith("/api/cognita/events/") && p.endsWith("/edit") && req.method === "POST") {
+    const eid = decodeURIComponent(p.slice("/api/cognita/events/".length, -"/edit".length));
+    const body = await parseBody(req, readBody);
+    const newText = String(body.text || "").trim();
+    if (!eid || !newText) return sendJson(res, 400, { error: "内容不能为空" });
+    const updated = getDb().updateEventText(eid, newText);
+    if (!updated) return sendJson(res, 404, { error: "event_not_found" });
+    auditLog("memory", "edit_event", eid, newText.slice(0, 60));
     return sendJson(res, 200, { ok: true, event: updated });
   }
 
@@ -3167,6 +3533,33 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
       if (unm.length >= 2) await rollupTopicIfNeeded(tp.tid, true);
     }
     return sendJson(res, 200, { ...r, topics: getDb().listTopics(80), segments: getDb().listSegments({ limit: 40 }) });
+  }
+  if (p === "/api/cognita/topics/merge" && req.method === "POST") {
+    const body = await parseBody(req, readBody);
+    const sourceTid = String(body.sourceTid || "").trim();
+    const targetTid = String(body.targetTid || "").trim();
+    if (!sourceTid || !targetTid || sourceTid === targetTid) {
+      return sendJson(res, 400, { error: "请选择两个不同的话题进行合并" });
+    }
+    const merged = getDb().mergeTopics(sourceTid, targetTid);
+    if (!merged) return sendJson(res, 404, { error: "topic_not_found" });
+    auditLog("memory", "topic_merge", `${sourceTid}->${targetTid}`, merged.title);
+    return sendJson(res, 200, { ok: true, topic: merged, topics: getDb().listTopics(80) });
+  }
+  if (p.startsWith("/api/cognita/topics/") && p.endsWith("/edit") && req.method === "POST") {
+    const tid = decodeURIComponent(p.slice("/api/cognita/topics/".length, -"/edit".length));
+    const body = await parseBody(req, readBody);
+    const existing = getDb().getTopic(tid);
+    if (!existing) return sendJson(res, 404, { error: "topic_not_found" });
+    const updated = getDb().upsertTopic({
+      tid,
+      title: body.title !== undefined ? String(body.title).trim() : existing.title,
+      summary: body.summary !== undefined ? String(body.summary).trim() : existing.summary,
+      keywords: Array.isArray(body.keywords) ? body.keywords : existing.keywords,
+      decisions: Array.isArray(body.decisions) ? body.decisions : existing.decisions,
+    });
+    auditLog("memory", "topic_edit", tid, updated.title);
+    return sendJson(res, 200, { ok: true, topic: updated, topics: getDb().listTopics(80) });
   }
   if (p.startsWith("/api/cognita/topics/") && p.endsWith("/pin") && req.method === "POST") {
     const tid = decodeURIComponent(p.slice("/api/cognita/topics/".length, -"/pin".length));
@@ -3557,7 +3950,29 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
     return sendJson(res, 200, { ok: true, entry: ent || null });
   }
 
-  // 12. Backup & Manual Read-Only Re-Migration
+  // 12. Backup List, Create, One-Click Restore & Manual Read-Only Re-Migration
+  if (p === "/api/cognita/backups" && req.method === "GET") {
+    let items = [];
+    try {
+      const files = fs.readdirSync(DIRS.backup).filter((f) => f.endsWith(".json")).sort().reverse();
+      items = files.slice(0, 30).map((file) => {
+        const full = path.join(DIRS.backup, file);
+        const st = fs.statSync(full);
+        let meta = {};
+        try { meta = JSON.parse(fs.readFileSync(full, "utf8")); } catch {}
+        return {
+          file,
+          sizeKb: +(st.size / 1024).toFixed(1),
+          at: Number(meta.at || st.mtimeMs || 0),
+          eventsCount: Number(meta.eventsCount || 0),
+          beliefsCount: Array.isArray(meta.beliefs) ? meta.beliefs.length : 0,
+          loopsCount: Array.isArray(meta.openLoops) ? meta.openLoops.length : 0,
+        };
+      });
+    } catch {}
+    return sendJson(res, 200, { ok: true, items });
+  }
+
   if (p === "/api/cognita/backup" && req.method === "POST") {
     const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const snap = {
@@ -3572,6 +3987,39 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
     const file = `cognita-backup-${ts}.json`;
     writeJsonSafe(path.join(DIRS.backup, file), snap);
     return sendJson(res, 200, { ok: true, file });
+  }
+
+  if (p === "/api/cognita/backup/restore" && req.method === "POST") {
+    const body = await parseBody(req, readBody);
+    const file = path.basename(String(body.file || "").trim());
+    if (!file || !file.endsWith(".json")) return sendJson(res, 400, { error: "无效备份文件名" });
+    const full = path.join(DIRS.backup, file);
+    if (!full.startsWith(path.resolve(DIRS.backup)) || !fs.existsSync(full)) {
+      return sendJson(res, 404, { error: "备份文件不存在" });
+    }
+    const snap = readJsonSafe(full, null);
+    if (!snap || typeof snap !== "object") return sendJson(res, 400, { error: "备份文件已损坏" });
+    // Safety pre-restore snapshot
+    const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const safetyBackup = `pre-restore-${ts}.json`;
+    writeJsonSafe(path.join(DIRS.backup, safetyBackup), {
+      at: Date.now(),
+      settings: readSettings(),
+      emotion: readEmotion(),
+      beliefs: readJsonSafe(FILES.beliefs, []),
+      openLoops: readJsonSafe(FILES.openLoops, []),
+      journal: readJsonSafe(FILES.journal, { entries: [] }),
+      eventsCount: getActiveEvents().length,
+    });
+    if (Array.isArray(snap.beliefs)) writeJsonSafe(FILES.beliefs, snap.beliefs);
+    if (Array.isArray(snap.openLoops)) writeJsonSafe(FILES.openLoops, snap.openLoops);
+    if (snap.journal && typeof snap.journal === "object") writeJsonSafe(FILES.journal, snap.journal);
+    if (snap.emotion && typeof snap.emotion === "object") writeJsonSafe(FILES.emotion, snap.emotion);
+    if (body.restoreSettings === true && snap.settings && typeof snap.settings === "object") {
+      writeSettingsPatch(snap.settings);
+    }
+    auditLog("backup", "restore", file, `safety=${safetyBackup}`);
+    return sendJson(res, 200, { ok: true, restored: file, safetyBackup });
   }
 
   if (p === "/api/cognita/migrate" && req.method === "POST") {
@@ -3674,7 +4122,7 @@ export async function handleCognitaApi(req, res, p, url, readBody, authCtx = {})
   if (p === "/api/cognita/tts/speak" && req.method === "POST") {
     const body = await parseBody(req, readBody);
     const r = await p2.speakTts(body.text, body.voice);
-    if (!r.ok) return sendJson(res, 503, { error: r.error });
+    if (!r.ok) return sendJson(res, 503, { ok: false, fallbackBrowser: Boolean(r.fallbackBrowser), error: r.error });
     res.writeHead(200, { "Content-Type": r.contentType || "audio/wav", "Content-Length": r.buffer.length });
     return res.end(r.buffer);
   }

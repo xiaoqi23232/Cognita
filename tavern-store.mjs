@@ -500,9 +500,23 @@ function defaultStateFromST() {
     presetFavorites: {},
     plugins: defaultPluginsList(),
     connection: {
+      apiMode: "relay", // relay | custom
       model: "",
       apiKey: "",
       stream: true,
+      customProvider: "deepseek",
+      customProtocol: "openai", // openai | anthropic
+      customBaseUrl: "",
+      customApiKey: "",
+      customModel: "",
+      customHeaders: "",
+      customRoles: {
+        main: { model: "", url: "", key: "" },
+        status: { model: "", url: "", key: "" },
+        summary: { model: "", url: "", key: "" },
+        resummary: { model: "", url: "", key: "" },
+        embed: { model: "bge-m3", url: "", key: "" },
+      },
     },
   };
 }
@@ -553,6 +567,38 @@ function migrateState(cur) {
     changed = true;
   }
   if (!cur.statusHud) { cur.statusHud = { autoSync: true, apiKey: "", model: "" }; changed = true; }
+  const defRoles = {
+    main: { model: "", url: "", key: "" },
+    status: { model: "", url: "", key: "" },
+    summary: { model: "", url: "", key: "" },
+    resummary: { model: "", url: "", key: "" },
+    embed: { model: "bge-m3", url: "", key: "" },
+  };
+  if (!cur.connection) {
+    cur.connection = {
+      apiMode: "relay", model: "", apiKey: "", stream: true,
+      customProvider: "deepseek", customProtocol: "openai",
+      customBaseUrl: "", customApiKey: "", customModel: "", customHeaders: "",
+      customRoles: defRoles,
+    };
+    changed = true;
+  } else {
+    if (cur.connection.apiMode !== "relay" && cur.connection.apiMode !== "custom") { cur.connection.apiMode = "relay"; changed = true; }
+    if (cur.connection.customProvider === undefined) { cur.connection.customProvider = "deepseek"; changed = true; }
+    if (cur.connection.customProtocol !== "openai" && cur.connection.customProtocol !== "anthropic") { cur.connection.customProtocol = "openai"; changed = true; }
+    if (cur.connection.customBaseUrl === undefined) { cur.connection.customBaseUrl = ""; changed = true; }
+    if (cur.connection.customApiKey === undefined) { cur.connection.customApiKey = ""; changed = true; }
+    if (cur.connection.customModel === undefined) { cur.connection.customModel = ""; changed = true; }
+    if (cur.connection.customHeaders === undefined) { cur.connection.customHeaders = ""; changed = true; }
+    if (!cur.connection.customRoles || typeof cur.connection.customRoles !== "object") {
+      cur.connection.customRoles = defRoles;
+      changed = true;
+    } else {
+      for (const rk of Object.keys(defRoles)) {
+        if (!cur.connection.customRoles[rk]) { cur.connection.customRoles[rk] = { ...defRoles[rk] }; changed = true; }
+      }
+    }
+  }
   if ("stSourcePath" in cur) { delete cur.stSourcePath; changed = true; }
   if (!cur.toolbox) {
     cur.toolbox = defaultToolboxConfig();
@@ -1331,30 +1377,148 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
     }
   }
 
-  // 7b. CORS-free LLM / Chat Stream / Vector Embedding / Rerank Proxies (Auto-Auth for Local Relay)
+  function parseCustomHeaders(raw) {
+    const out = {};
+    if (!raw) return out;
+    if (typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) {
+        const kk = String(k || "").trim();
+        if (kk && v !== undefined && v !== null) out[kk] = String(v).trim();
+      }
+      return out;
+    }
+    const s = String(raw || "").trim();
+    if (!s) return out;
+    if (s.startsWith("{")) {
+      try {
+        const j = JSON.parse(s);
+        if (j && typeof j === "object" && !Array.isArray(j)) {
+          for (const [k, v] of Object.entries(j)) {
+            const kk = String(k || "").trim();
+            if (kk && v !== undefined && v !== null) out[kk] = String(v).trim();
+          }
+          return out;
+        }
+      } catch {}
+    }
+    for (const ln of s.split(/\r?\n/)) {
+      const t = ln.trim();
+      if (!t || t.startsWith("#")) continue;
+      const idx = t.indexOf(":");
+      if (idx <= 0) continue;
+      const kk = t.slice(0, idx).trim();
+      const vv = t.slice(idx + 1).trim();
+      if (kk) out[kk] = vv;
+    }
+    return out;
+  }
+
+  function buildProviderHeaders({ provider = "", protocol = "", baseUrl = "", apiKey = "", customHeaders = "", authCtx: ctx }) {
+    const prov = String(provider || "").trim().toLowerCase();
+    const proto = (prov === "anthropic" || String(protocol || "").trim().toLowerCase() === "anthropic") ? "anthropic" : "openai";
+    const key = resolveProxyAuthKey(baseUrl, apiKey, ctx);
+    const headers = { "Content-Type": "application/json" };
+    if (proto === "anthropic") {
+      if (key) headers["x-api-key"] = key;
+      headers["anthropic-version"] = "2023-06-01";
+    } else {
+      if (key) headers.Authorization = `Bearer ${key}`;
+    }
+    if (prov === "openrouter") {
+      headers["HTTP-Referer"] = "http://127.0.0.1:8787";
+      headers["X-Title"] = "Cognita Tavern";
+    } else if (prov === "custom_relay") {
+      headers.Accept = "text/event-stream, application/json";
+      headers["User-Agent"] = "Cognita-Tavern/1.0";
+    }
+    const extra = parseCustomHeaders(customHeaders);
+    for (const [ek, ev] of Object.entries(extra)) {
+      const existing = Object.keys(headers).find((k) => k.toLowerCase() === ek.toLowerCase());
+      if (existing) delete headers[existing];
+      headers[ek] = ev;
+    }
+    return { headers, proto };
+  }
+
+  function convertOpenAiToAnthropicPayload(payload) {
+    const msgs = Array.isArray(payload?.messages) ? payload.messages : [];
+    const sysParts = [];
+    const outMsgs = [];
+    for (const m of msgs) {
+      const role = String(m?.role || "user").toLowerCase();
+      const txt = typeof m?.content === "string" ? m.content : JSON.stringify(m?.content || "");
+      if (role === "system") {
+        if (txt.trim()) sysParts.push(txt.trim());
+        continue;
+      }
+      const aRole = role === "assistant" ? "assistant" : "user";
+      if (outMsgs.length && outMsgs[outMsgs.length - 1].role === aRole) {
+        outMsgs[outMsgs.length - 1].content += "\n\n" + txt;
+      } else {
+        outMsgs.push({ role: aRole, content: txt || " " });
+      }
+    }
+    if (!outMsgs.length || outMsgs[0].role !== "user") {
+      outMsgs.unshift({ role: "user", content: "Continue." });
+    }
+    const body = {
+      model: payload.model,
+      max_tokens: Number(payload.max_tokens || 2048),
+      messages: outMsgs,
+      stream: Boolean(payload.stream),
+    };
+    if (sysParts.length) body.system = sysParts.join("\n\n");
+    if (payload.temperature !== undefined) body.temperature = Number(payload.temperature);
+    return body;
+  }
+
+  function anthropicJsonToOpenAi(j) {
+    const text = Array.isArray(j?.content)
+      ? j.content.filter((b) => b?.type === "text").map((b) => b.text || "").join("")
+      : "";
+    return {
+      id: j?.id || `msg_${Date.now()}`,
+      object: "chat.completion",
+      model: j?.model || "",
+      choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: j?.stop_reason || "stop" }],
+      usage: j?.usage ? {
+        prompt_tokens: j.usage.input_tokens || 0,
+        completion_tokens: j.usage.output_tokens || 0,
+        total_tokens: (j.usage.input_tokens || 0) + (j.usage.output_tokens || 0),
+      } : undefined,
+    };
+  }
+
+  // 7b. CORS-free LLM / Chat Stream / Vector Embedding / Rerank Proxies (Auto-Auth + Provider Auto-Headers)
   if (p === "/api/tavern/chat/completions" && req.method === "POST") {
     const body = await parseBody(req, readBody);
-    const base = String(body.url || "http://127.0.0.1:8787/v1").replace(/\/+$/, "");
+    const base = String(body.url || "http://127.0.0.1:8787/v1").replace(/\/+$/, "").replace(/\/(chat\/completions|messages)$/i, "");
     const headerAuth = String(req.headers?.authorization || "").replace(/^Bearer\s+/i, "").trim();
     const explicitKey = String(body.apiKey || body.key || headerAuth || "").trim();
-    const authKey = resolveProxyAuthKey(base, explicitKey, authCtx);
-    const headers = { "Content-Type": "application/json" };
-    if (authKey) headers.Authorization = `Bearer ${authKey}`;
+    const { headers, proto } = buildProviderHeaders({
+      provider: body.provider,
+      protocol: body.protocol,
+      baseUrl: base,
+      apiKey: explicitKey,
+      customHeaders: body.customHeaders,
+      authCtx,
+    });
     let payload = body.payload && typeof body.payload === "object" ? body.payload : { ...body };
     if (!body.payload) {
-      delete payload.url;
-      delete payload.key;
-      delete payload.apiKey;
+      delete payload.url; delete payload.key; delete payload.apiKey;
+      delete payload.provider; delete payload.protocol; delete payload.customHeaders;
     }
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 180_000);
     req.on("close", () => { try { ac.abort(); } catch {} });
     try {
-      const r = await fetch(`${base}/chat/completions`, {
+      const targetUrl = proto === "anthropic" ? `${base}/messages` : `${base}/chat/completions`;
+      const sendBody = proto === "anthropic" ? convertOpenAiToAnthropicPayload(payload) : payload;
+      const r = await fetch(targetUrl, {
         method: "POST",
         headers,
         signal: ac.signal,
-        body: JSON.stringify(payload),
+        body: JSON.stringify(sendBody),
       });
       const ct = String(r.headers.get("content-type") || "");
       if (r.ok && payload.stream && r.body && ct.includes("text/event-stream")) {
@@ -1365,6 +1529,29 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
         });
         const reader = r.body.getReader();
         req.on("close", () => { try { reader.cancel(); } catch {} });
+        if (proto === "anthropic") {
+          const dec = new TextDecoder();
+          let buf = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            const lines = buf.split("\n");
+            buf = lines.pop() || "";
+            for (const ln of lines) {
+              const t = ln.trim();
+              if (!t.startsWith("data:")) continue;
+              try {
+                const ev = JSON.parse(t.slice(5).trim());
+                if (ev.type === "content_block_delta" && ev.delta?.text) {
+                  if (!res.writableEnded) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: ev.delta.text } }] })}\n\n`);
+                }
+              } catch {}
+            }
+          }
+          if (!res.writableEnded) { res.write("data: [DONE]\n\n"); return res.end(); }
+          return;
+        }
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -1375,6 +1562,9 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
       }
       const txt = await r.text();
       if (!res.writableEnded) {
+        if (r.ok && proto === "anthropic") {
+          try { return sendJson(res, 200, anthropicJsonToOpenAi(JSON.parse(txt))); } catch {}
+        }
         res.writeHead(r.status, { "Content-Type": ct || "application/json; charset=utf-8" });
         return res.end(txt);
       }
@@ -1388,18 +1578,28 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
 
   if (p === "/api/tavern/llm/proxy" && req.method === "POST") {
     const body = await parseBody(req, readBody);
-    const base = String(body.url || "http://127.0.0.1:8787/v1").replace(/\/+$/, "");
-    const authKey = resolveProxyAuthKey(base, body.key, authCtx);
-    const headers = { "Content-Type": "application/json" };
-    if (authKey) headers.Authorization = `Bearer ${authKey}`;
+    const base = String(body.url || "http://127.0.0.1:8787/v1").replace(/\/+$/, "").replace(/\/(chat\/completions|messages)$/i, "");
+    const { headers, proto } = buildProviderHeaders({
+      provider: body.provider,
+      protocol: body.protocol,
+      baseUrl: base,
+      apiKey: body.key || body.apiKey,
+      customHeaders: body.customHeaders,
+      authCtx,
+    });
     try {
-      const r = await fetch(`${base}/chat/completions`, {
+      const targetUrl = proto === "anthropic" ? `${base}/messages` : `${base}/chat/completions`;
+      const sendBody = proto === "anthropic" ? convertOpenAiToAnthropicPayload(body.payload || {}) : (body.payload || {});
+      const r = await fetch(targetUrl, {
         method: "POST",
         headers,
         signal: AbortSignal.timeout(150_000),
-        body: JSON.stringify(body.payload || {}),
+        body: JSON.stringify(sendBody),
       });
       const txt = await r.text();
+      if (r.ok && proto === "anthropic") {
+        try { return sendJson(res, 200, anthropicJsonToOpenAi(JSON.parse(txt))); } catch {}
+      }
       res.writeHead(r.status, { "Content-Type": "application/json; charset=utf-8" });
       return res.end(txt);
     } catch (e) {
@@ -1453,6 +1653,117 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
       return sendJson(res, 200, JSON.parse(txt));
     } catch (e) {
       return sendJson(res, 502, { error: e.message || "Rerank 请求失败" });
+    }
+  }
+
+  // 7b2. Unified Tavern API Test (models | chat | embed | rerank, with provider auto-headers)
+  if (p === "/api/tavern/api/test" && req.method === "POST") {
+    const body = await parseBody(req, readBody);
+    const kind = String(body.kind || "models").trim().toLowerCase();
+    const rawBase = String(body.baseUrl || body.url || "").trim();
+    const cleanBase = rawBase.replace(/\/+$/, "").replace(/\/(chat\/completions|completions|messages|embeddings|models|rerank)$/i, "").replace(/\/+$/, "");
+    if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) {
+      return sendJson(res, 400, { ok: false, error: "请填写以 http:// 或 https:// 开头的有效 Base URL" });
+    }
+    const { headers, proto } = buildProviderHeaders({
+      provider: body.provider,
+      protocol: body.protocol,
+      baseUrl: cleanBase,
+      apiKey: body.apiKey || body.key || "",
+      customHeaders: body.customHeaders,
+      authCtx,
+    });
+    const appliedHeaders = Object.keys(headers);
+    const started = Date.now();
+
+    if (kind === "embed") {
+      const embBase = /\/(v\d+|api)$/i.test(cleanBase) ? cleanBase : `${cleanBase}/v1`;
+      try {
+        const r = await fetch(`${embBase}/embeddings`, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({ model: String(body.model || "bge-m3").trim() || "bge-m3", input: "hello" }),
+        });
+        const latencyMs = Date.now() - started;
+        if (!r.ok) {
+          const txt = await r.text().catch(() => "");
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, appliedHeaders, error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}` });
+        }
+        const j = await r.json().catch(() => ({}));
+        const emb = j?.data?.[0]?.embedding || j?.embeddings?.[0];
+        if (!Array.isArray(emb) || emb.length < 16) {
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, appliedHeaders, error: "响应中未返回有效向量数组" });
+        }
+        return sendJson(res, 200, { ok: true, status: r.status, latencyMs, dim: emb.length, appliedHeaders, error: "" });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, latencyMs: Date.now() - started, appliedHeaders, error: e.message || "Embedding 探测失败" });
+      }
+    }
+
+    if (kind === "rerank") {
+      const rrkUrl = rawBase.replace(/\/+$/, "").endsWith("/rerank") ? rawBase.replace(/\/+$/, "") : `${cleanBase}/rerank`;
+      try {
+        const r = await fetch(rrkUrl, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(10_000),
+          body: JSON.stringify({ model: String(body.model || "").trim(), query: "test", documents: ["hello world", "goodbye"] }),
+        });
+        const latencyMs = Date.now() - started;
+        if (!r.ok) {
+          const txt = await r.text().catch(() => "");
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, appliedHeaders, error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}` });
+        }
+        return sendJson(res, 200, { ok: true, status: r.status, latencyMs, appliedHeaders, error: "" });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, latencyMs: Date.now() - started, appliedHeaders, error: e.message || "Rerank 探测失败" });
+      }
+    }
+
+    if (kind === "chat") {
+      const model = String(body.model || "").trim();
+      if (!model) return sendJson(res, 200, { ok: false, latencyMs: 0, appliedHeaders, error: "请先选择或填写模型名称" });
+      try {
+        const targetUrl = proto === "anthropic" ? `${cleanBase}/messages` : `${cleanBase}/chat/completions`;
+        const sendBody = proto === "anthropic"
+          ? { model, max_tokens: 8, messages: [{ role: "user", content: "hi" }] }
+          : { model, messages: [{ role: "user", content: "hi" }], max_tokens: 8, temperature: 0, stream: false };
+        const r = await fetch(targetUrl, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(15_000),
+          body: JSON.stringify(sendBody),
+        });
+        const latencyMs = Date.now() - started;
+        if (!r.ok) {
+          const txt = await r.text().catch(() => "");
+          return sendJson(res, 200, { ok: false, status: r.status, latencyMs, appliedHeaders, error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}` });
+        }
+        const j = await r.json().catch(() => ({}));
+        const content = proto === "anthropic"
+          ? (Array.isArray(j?.content) ? j.content.map((b) => b?.text || "").join("") : "ok")
+          : j?.choices?.[0]?.message?.content;
+        return sendJson(res, 200, { ok: true, status: r.status, latencyMs, appliedHeaders, replyPreview: typeof content === "string" ? content.trim().slice(0, 40) : "ok", error: "" });
+      } catch (e) {
+        return sendJson(res, 200, { ok: false, latencyMs: Date.now() - started, appliedHeaders, error: e.message || "对话测试失败" });
+      }
+    }
+
+    // Default: models list
+    try {
+      const r = await fetch(`${cleanBase}/models`, { headers, signal: AbortSignal.timeout(8000) });
+      const latencyMs = Date.now() - started;
+      if (!r.ok) {
+        const txt = await r.text().catch(() => "");
+        return sendJson(res, 200, { ok: false, status: r.status, latencyMs, baseUrl: cleanBase, models: [], appliedHeaders, error: `HTTP ${r.status}${txt ? `: ${txt.slice(0, 120)}` : ""}` });
+      }
+      const j = await r.json().catch(() => ({}));
+      const rawList = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.models) ? j.models : (Array.isArray(j) ? j : []));
+      const models = rawList.map((m) => (typeof m === "string" ? m : (m?.id || m?.name || ""))).filter(Boolean).slice(0, 120);
+      return sendJson(res, 200, { ok: true, status: r.status, latencyMs, baseUrl: cleanBase, models, appliedHeaders, error: "" });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, latencyMs: Date.now() - started, baseUrl: cleanBase, models: [], appliedHeaders, error: e.message || "连接失败" });
     }
   }
 
@@ -1761,6 +2072,14 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
         recall: { ...(curVec.recall || {}), ...(pVec.recall || {}) },
       },
     };
+    const curConn = cur.connection || {};
+    const pConn = patch.connection || {};
+    const mergedCustomRoles = { ...(curConn.customRoles || {}) };
+    if (pConn.customRoles && typeof pConn.customRoles === "object") {
+      for (const [rk, rv] of Object.entries(pConn.customRoles)) {
+        if (rv && typeof rv === "object") mergedCustomRoles[rk] = { ...(mergedCustomRoles[rk] || {}), ...rv };
+      }
+    }
     const merged = {
       ...cur,
       ...patch,
@@ -1769,7 +2088,7 @@ export async function handleTavernApi(req, res, p, url, readBody, authCtx = {}) 
       painter: { ...(cur.painter || {}), ...(patch.painter || {}) },
       chronicle: mergedChr,
       toolbox: { ...(cur.toolbox || {}), ...(patch.toolbox || {}) },
-      connection: { ...(cur.connection || {}), ...(patch.connection || {}) },
+      connection: { ...curConn, ...pConn, customRoles: mergedCustomRoles },
     };
     writeState(merged);
     return sendJson(res, 200, { ok: true, state: merged });

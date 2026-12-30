@@ -44,6 +44,28 @@ function dotFloat32(a, b) {
   return s;
 }
 
+function quantize1Bit(f32) {
+  const dim = f32.length;
+  const words = new Uint32Array(Math.ceil(dim / 32));
+  for (let i = 0; i < dim; i++) {
+    if (f32[i] >= 0) words[i >>> 5] |= (1 << (i & 31));
+  }
+  return words;
+}
+
+function popcnt32(x) {
+  x = x - ((x >>> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function hammingCosEst(qBits, vBits, dim) {
+  const len = Math.min(qBits.length, vBits.length);
+  let diff = 0;
+  for (let i = 0; i < len; i++) diff += popcnt32((qBits[i] ^ vBits[i]) >>> 0);
+  return Math.cos(Math.PI * (diff / Math.max(1, dim)));
+}
+
 function tokenizeZh(text) {
   const s = String(text || "").toLowerCase().replace(/[^0-9a-z\u4e00-\u9fa5]+/g, " ").trim();
   const toks = new Set();
@@ -490,14 +512,106 @@ export function createCognitaDb(cognitaDir) {
     return turns;
   }
 
-  /* ---------------- Full 1024-Dim Binary Vector Store ---------------- */
+  /* ---------------- Full-Scale 1024-Dim In-Memory 1-Bit + 2-Stage Vector Engine ---------------- */
+
+  const vecCache = {
+    loaded: false,
+    dim: 0,
+    eids: [],
+    ats: [],
+    bits: [],
+    eidToIdx: new Map(),
+  };
+
+  function ensureVecCache() {
+    if (vecCache.loaded) return vecCache;
+    vecCache.eids = [];
+    vecCache.ats = [];
+    vecCache.bits = [];
+    vecCache.eidToIdx.clear();
+    vecCache.dim = 0;
+    const rows = db.prepare(`
+      SELECT v.eid, v.at, v.dim, v.vec
+      FROM vectors v
+      JOIN events e ON e.eid = v.eid
+      WHERE e.tombstoned = 0
+    `).all();
+    for (const r of rows) {
+      const f32 = blobToFloat32(r.vec);
+      if (!f32 || f32.length < 8) continue;
+      if (!vecCache.dim) vecCache.dim = f32.length;
+      if (f32.length !== vecCache.dim) continue;
+      const idx = vecCache.eids.length;
+      vecCache.eids.push(r.eid);
+      vecCache.ats.push(Number(r.at || 0));
+      vecCache.bits.push(quantize1Bit(f32));
+      vecCache.eidToIdx.set(r.eid, idx);
+    }
+    vecCache.loaded = true;
+    return vecCache;
+  }
+
+  function evictVecCacheEid(eid) {
+    if (!vecCache.loaded) return;
+    const idx = vecCache.eidToIdx.get(String(eid));
+    if (idx !== undefined) {
+      vecCache.eids[idx] = null;
+      vecCache.bits[idx] = null;
+      vecCache.eidToIdx.delete(String(eid));
+    }
+  }
 
   function upsertVector(eid, at, floatArr) {
     if (!eid || !Array.isArray(floatArr) || floatArr.length < 8) return false;
     const f32 = normalizeFloat32(floatArr);
     const bytes = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
     stmtUpsertVec.run(String(eid), Number(at || Date.now()), f32.length, bytes);
+    if (vecCache.loaded) {
+      if (!vecCache.dim) vecCache.dim = f32.length;
+      if (f32.length === vecCache.dim) {
+        const key = String(eid);
+        const qBits = quantize1Bit(f32);
+        const existIdx = vecCache.eidToIdx.get(key);
+        if (existIdx !== undefined) {
+          vecCache.ats[existIdx] = Number(at || Date.now());
+          vecCache.bits[existIdx] = qBits;
+        } else {
+          const idx = vecCache.eids.length;
+          vecCache.eids.push(key);
+          vecCache.ats.push(Number(at || Date.now()));
+          vecCache.bits.push(qBits);
+          vecCache.eidToIdx.set(key, idx);
+        }
+      }
+    }
     return true;
+  }
+
+  function getVectorEngineStats() {
+    const prog = getVectorProgress();
+    return {
+      totalVectors: prog.vectorizedEvents,
+      totalEvents: prog.totalEvents,
+      pct: prog.pct,
+      dim: prog.dim || vecCache.dim || 0,
+      cacheLoaded: vecCache.loaded,
+      cacheCount: vecCache.eidToIdx.size,
+      mode: "full_mem_1bit_2stage",
+    };
+  }
+
+  function updateEventText(eid, newText) {
+    const id = String(eid || "").trim();
+    const txt = String(newText || "").trim();
+    if (!id || !txt) return null;
+    const existing = db.prepare("SELECT * FROM events WHERE eid = ? LIMIT 1").get(id);
+    if (!existing) return null;
+    db.prepare("UPDATE events SET text = ? WHERE eid = ?").run(txt, id);
+    try { stmtDeleteFts.run(id); } catch {}
+    try { stmtInsertFts.run(id, txt); } catch {}
+    try { db.prepare("DELETE FROM vectors WHERE eid = ?").run(id); } catch {}
+    evictVecCacheEid(id);
+    return rowToEvent(db.prepare("SELECT * FROM events WHERE eid = ? LIMIT 1").get(id));
   }
 
   function getVectorProgress() {
@@ -560,28 +674,45 @@ export function createCognitaDb(cognitaDir) {
       : db.prepare("SELECT * FROM events WHERE tombstoned = 0 ORDER BY at DESC LIMIT 160").all();
     for (const r of recentRows) if (!excludeEids.has(r.eid)) candMap.set(r.eid, rowToEvent(r));
 
-    // 4. Full 1024-dim vector similarity scan (top recent 1200 vectors if queryVec provided)
+    // 4. Full-scale 2-stage vector similarity scan (Stage 1: 100% in-memory 1-bit scan; Stage 2: exact Float32 re-rank on top 120)
     const vecSimMap = new Map();
     let vecUsed = false;
     if (Array.isArray(queryVec) && queryVec.length >= 8) {
       const qF32 = normalizeFloat32(queryVec);
-      const vecRows = db.prepare("SELECT eid, dim, vec FROM vectors ORDER BY at DESC LIMIT 1500").all();
-      const topVecs = [];
-      for (const vr of vecRows) {
-        if (excludeEids.has(vr.eid) || Number(vr.dim) !== qF32.length) continue;
-        const f32 = blobToFloat32(vr.vec);
-        if (!f32) continue;
-        vecUsed = true;
-        const cos = Math.max(0, dotFloat32(qF32, f32));
-        vecSimMap.set(vr.eid, cos);
-        if (cos >= 0.36) topVecs.push({ eid: vr.eid, cos });
-      }
-      topVecs.sort((a, b) => b.cos - a.cos);
-      const stmtOne = db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND eid = ? LIMIT 1");
-      for (const tv of topVecs.slice(0, 40)) {
-        if (!candMap.has(tv.eid)) {
-          const row = stmtOne.get(tv.eid);
-          if (row) candMap.set(tv.eid, rowToEvent(row));
+      const cache = ensureVecCache();
+      if (cache.dim === qF32.length && cache.eidToIdx.size > 0) {
+        const qBits = quantize1Bit(qF32);
+        const stage1 = [];
+        for (let i = 0; i < cache.eids.length; i++) {
+          const id = cache.eids[i];
+          const vBits = cache.bits[i];
+          if (!id || !vBits || excludeEids.has(id)) continue;
+          const est = hammingCosEst(qBits, vBits, cache.dim);
+          if (est > 0.12) stage1.push({ eid: id, est });
+        }
+        stage1.sort((a, b) => b.est - a.est);
+        const top120 = stage1.slice(0, 120);
+        if (top120.length) {
+          const placeholders = top120.map(() => "?").join(",");
+          const exactRows = db.prepare(`SELECT eid, dim, vec FROM vectors WHERE eid IN (${placeholders})`).all(...top120.map((x) => x.eid));
+          const topVecs = [];
+          for (const vr of exactRows) {
+            if (Number(vr.dim) !== qF32.length) continue;
+            const f32 = blobToFloat32(vr.vec);
+            if (!f32) continue;
+            vecUsed = true;
+            const cos = Math.max(0, dotFloat32(qF32, f32));
+            vecSimMap.set(vr.eid, cos);
+            if (cos >= 0.34) topVecs.push({ eid: vr.eid, cos });
+          }
+          topVecs.sort((a, b) => b.cos - a.cos);
+          const stmtOne = db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND eid = ? LIMIT 1");
+          for (const tv of topVecs.slice(0, 40)) {
+            if (!candMap.has(tv.eid)) {
+              const row = stmtOne.get(tv.eid);
+              if (row) candMap.set(tv.eid, rowToEvent(row));
+            }
+          }
         }
       }
     }
@@ -909,6 +1040,32 @@ export function createCognitaDb(cognitaDir) {
     return { ok: true };
   }
 
+  function mergeTopics(sourceTid, targetTid) {
+    const src = getTopic(sourceTid);
+    const dst = getTopic(targetTid);
+    if (!src || !dst || src.tid === dst.tid) return null;
+    const mergedKeywords = [...new Set([...(dst.keywords || []), ...(src.keywords || [])])].slice(0, 12);
+    const mergedDecisions = [...new Set([...(dst.decisions || []), ...(src.decisions || [])])].slice(0, 16);
+    const mergedSummary = [dst.summary, src.summary ? `【并入：${src.title}】${src.summary}` : ""]
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, 2400);
+    const mergedTurns = Number(dst.turnCount || 0) + Number(src.turnCount || 0);
+    const latestAt = Math.max(Number(dst.lastAt || 0), Number(src.lastAt || 0));
+    db.prepare("UPDATE summary_segments SET tid = ? WHERE tid = ?").run(dst.tid, src.tid);
+    const updated = upsertTopic({
+      tid: dst.tid,
+      title: dst.title,
+      keywords: mergedKeywords,
+      summary: mergedSummary,
+      decisions: mergedDecisions,
+      turnCount: mergedTurns,
+      lastAt: latestAt,
+    });
+    db.prepare("DELETE FROM topic_dossiers WHERE tid = ?").run(src.tid);
+    return updated;
+  }
+
   function matchTopics({ query = "", queryVec = null, limit = 2 } = {}) {
     const rows = db.prepare("SELECT * FROM topic_dossiers ORDER BY pinned DESC, last_at DESC LIMIT 120").all();
     if (!rows.length) return [];
@@ -1032,7 +1189,9 @@ export function createCognitaDb(cognitaDir) {
     getDialogueTurnsForEvents,
     upsertVector,
     getVectorProgress,
+    getVectorEngineStats,
     getUnvectorizedEvents,
+    updateEventText,
     hybridSearch,
     listChapters,
     upsertChapter,
@@ -1049,6 +1208,7 @@ export function createCognitaDb(cognitaDir) {
     upsertTopic,
     setTopicPinned,
     deleteTopic,
+    mergeTopics,
     matchTopics,
     listSegments,
     insertSegment,

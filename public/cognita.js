@@ -111,7 +111,72 @@
     ttsBusy: false,
     ttsText: "主人，小鲸鱼的语音核心已经准备好了哦，要不要听我多说两句呀~",
     ttsAudioUrl: "",
+    pendingImages: [],
+    backups: [],
+    backupsLoaded: false,
+    backupsBusy: false,
+    apiTab: "", // "" (follows active apiMode) | "relay" | "custom"
+    customModelsFetched: [],
+    customApiTesting: false,
+    customApiStatus: null,
+    roleTestState: {},
+    ttsApiTestState: null,
   };
+
+  async function playTtsText(text, opts = {}) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    try {
+      const r = await fetch("/api/cognita/tts/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: clean.slice(0, 320) }),
+      });
+      if (r.ok) {
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        if (opts.updatePreview) {
+          if (C.ttsAudioUrl) try { URL.revokeObjectURL(C.ttsAudioUrl); } catch {}
+          C.ttsAudioUrl = url;
+        } else {
+          const audio = new Audio(url);
+          audio.onended = () => { try { URL.revokeObjectURL(url); } catch {} };
+          audio.play().catch(() => {});
+        }
+        return { ok: true, mode: "server" };
+      }
+      const j = await r.json().catch(() => ({}));
+      if ((j.fallbackBrowser || r.status === 503) && typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(clean.slice(0, 260));
+        u.lang = "zh-CN";
+        u.rate = 1.05;
+        u.pitch = 1.08;
+        window.speechSynthesis.speak(u);
+        if (!opts.silentToast) showToast("本地语音引擎未启动，已自动使用浏览器语音朗读", "ok");
+        return { ok: true, mode: "browser" };
+      }
+      throw new Error(j.error || `HTTP ${r.status}`);
+    } catch (e) {
+      if (!opts.silentToast) showToast("语音朗读失败：" + e.message, "err");
+      return { ok: false, error: e.message };
+    }
+  }
+
+  async function loadBackupsList(doRender = true) {
+    if (C.backupsBusy) return;
+    C.backupsBusy = true;
+    try {
+      const r = await api("/api/cognita/backups");
+      C.backups = r.items || [];
+      C.backupsLoaded = true;
+    } catch {
+      C.backupsLoaded = true;
+    } finally {
+      C.backupsBusy = false;
+      if (doRender) rerender();
+    }
+  }
 
   function esc(s) {
     return String(s ?? "")
@@ -189,10 +254,23 @@
           nextModels[k] = { ...(nextModels[k] || {}), ...v };
         }
       }
+      const nextCustomModels = { ...(cur.customApi?.models || {}) };
+      if (patch.customApi?.models) {
+        for (const [k, v] of Object.entries(patch.customApi.models)) {
+          nextCustomModels[k] = { ...(nextCustomModels[k] || {}), ...v };
+        }
+      }
+      const nextCustomApi = {
+        ...(cur.customApi || {}),
+        ...(patch.customApi || {}),
+        models: nextCustomModels,
+      };
       C.boot.settings = {
         ...cur,
         ...patch,
+        apiMode: (patch.apiMode ?? cur.apiMode) === "custom" ? "custom" : "relay",
         models: nextModels,
+        customApi: nextCustomApi,
         budget: { ...(cur.budget || {}), ...(patch.budget || {}) },
         proactive: { ...(cur.proactive || {}), ...(patch.proactive || {}) },
         qq: { ...(cur.qq || {}), ...(patch.qq || {}) },
@@ -231,6 +309,7 @@
         text: e.text,
         at: e.at,
         eid: e.eid,
+        pinned: Boolean(e.pinned),
       };
     });
   }
@@ -537,7 +616,7 @@
 
             <div class="card" style="display:grid;gap:8px;border-left:3px solid #34d399">
               <div class="tv-bar-wrap" style="justify-content:space-between">
-                <strong>🧹 去鱼八股引擎 (每回合实时预注入 · 输出兜底退回)</strong>
+                <strong>🧹 去套话口癖引擎 (每回合实时预注入 · 输出兜底退回)</strong>
                 <span class="tv-tag" style="color:${snap.antiCliche?.enabled !== false ? "#34d399" : "#94a3b8"}">${snap.antiCliche?.enabled !== false ? `● 每回合预注入 · 词库 ${(snap.antiCliche?.banList || []).length} 条 + 7类句式` : "○ 已暂停"}</span>
               </div>
               <div class="tv-bar-wrap" style="gap:5px;font-size:11px">
@@ -559,13 +638,13 @@
                 ${[["light", "轻度"], ["standard", "标准(撞词整句退回)"], ["strict", "强力(高发散)"]].map(([lv, lb]) => `<button class="btn ${(snap.antiCliche?.level || "standard") === lv ? "pri" : ""}" style="padding:2px 9px;font-size:11px" data-cg-aclv="${lv}">${lb}</button>`).join("")}
               </div>
               <label class="tv-field">
-                <span>Hard 鱼八股词库（每回合自动注入给模型前置禁生成 + 输出后兜底拦截，修改保存后下轮立刻生效，逗号分隔）</span>
+                <span>Hard 禁用套话词库（每回合自动注入给模型前置禁生成 + 输出后兜底拦截，修改保存后下轮立刻生效，逗号分隔）</span>
                 <textarea id="cgAcBanList" class="tv-textarea" rows="3" style="font-size:11.5px;min-height:64px">${esc((snap.antiCliche?.banList || []).join("，"))}</textarea>
               </label>
               <div class="tv-bar-wrap">
                 <button class="btn pri" id="cgAcSaveBtn">💾 保存去八股规则</button>
                 <button class="btn" id="cgAcTestBtn">🧪 试测三档碰撞</button>
-                <button class="btn" id="cgAcResetBtn" style="font-size:11px">🔄 恢复完整鱼八股词库</button>
+                <button class="btn" id="cgAcResetBtn" style="font-size:11px">🔄 恢复完整防套话词库</button>
               </div>
               ${(snap.antiCliche?.stats?.recentHits || []).length ? `
                 <div style="display:grid;gap:4px;max-height:110px;overflow-y:auto">
@@ -750,7 +829,7 @@
                         <div class="cg-qq-row ${isWhale ? "is-me" : "is-her"}">
                           ${!isWhale ? `<div class="cg-qq-ava is-me-txt" title="${esc(ownerName)}">${esc(ownerName.slice(0, 1))}</div>` : ""}
                           <div class="cg-qq-bub-wrap">
-                            <div class="cg-qq-meta">${isWhale ? `${esc(agentName)} (我)` : `${esc(ownerName)} (主人)`} · ${fmtTime(m.at)}${m.genSec ? ` · ${esc(m.genSec)}s` : ""}${deliveryTag ? ` · ${deliveryTag}` : ""}${isWhale ? ` <button type="button" class="cg-qq-spk" data-cg-speak="${esc(m.text.slice(0, 260))}" title="Breeze TTS 2 朗读">🔊</button>` : ""}</div>
+                            <div class="cg-qq-meta">${isWhale ? `${esc(agentName)} (我)` : `${esc(ownerName)} (主人)`} · ${fmtTime(m.at)}${m.genSec ? ` · ${esc(m.genSec)}s` : ""}${deliveryTag ? ` · ${deliveryTag}` : ""}${m.eid ? ` ${isWhale ? `<button type="button" class="cg-qq-spk" data-cg-regen="${esc(m.eid)}" title="重新生成此回复">🔄</button>` : ""}<button type="button" class="cg-qq-spk" data-cg-editmsg="${esc(m.eid)}" title="编辑此消息">✏</button><button type="button" class="cg-qq-spk" data-cg-pinmsg="${esc(m.eid)}" style="${m.pinned ? "color:#fbbf24" : ""}" title="${m.pinned ? "取消置顶" : "置顶记忆"}">📌</button><button type="button" class="cg-qq-spk" data-cg-delmsg="${esc(m.eid)}" title="删除此消息">🗑</button>` : ""}${isWhale ? ` <button type="button" class="cg-qq-spk" data-cg-speak="${esc(m.text.slice(0, 260))}" title="语音朗读">🔊</button>` : ""}</div>
                             ${(isWhale ? String(m.text || "").split(/\n+/).map((x) => x.trim()).filter(Boolean) : [String(m.text || "")]).map((seg) => `<div class="cg-qq-bub ${isWhale ? "is-me" : "is-her"}">${esc(seg)}</div>`).join("")}
                             ${m.sticker?.url ? `<img src="${esc(stickerUrl(m.sticker.url))}" class="cg-qq-stk" alt="" />` : ""}
                           </div>
@@ -901,9 +980,21 @@
           </div>
 
           <div class="card cg-side-composer">
-            <strong style="font-size:12.5px">💬 以主人身份发消息给${esc(agentName)}（网页联调）</strong>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong style="font-size:12.5px">💬 以主人身份发消息给${esc(agentName)}（网页联调）</strong>
+              <button type="button" class="btn" id="cgChatImgBtn" style="padding:2px 8px;font-size:11px" title="上传图片或直接在输入框 Ctrl+V 粘贴截图">🖼 传图${C.pendingImages.length ? ` (${C.pendingImages.length})` : ""}</button>
+              <input type="file" id="cgChatImgInput" accept="image/*" multiple style="display:none" />
+            </div>
+            ${C.pendingImages.length ? `
+              <div style="display:flex;gap:6px;flex-wrap:wrap;padding:4px 0">
+                ${C.pendingImages.map((src, idx) => `
+                  <div style="position:relative;width:44px;height:44px;border-radius:6px;overflow:hidden;border:1px solid rgba(56,189,248,0.45)">
+                    <img src="${esc(src)}" alt="" style="width:100%;height:100%;object-fit:cover" />
+                    <button type="button" data-cg-rmimg="${idx}" style="position:absolute;top:0;right:0;background:rgba(15,23,42,0.85);color:#fda4af;border:none;font-size:10px;line-height:1;padding:2px 4px;cursor:pointer">×</button>
+                  </div>`).join("")}
+              </div>` : ""}
             <div style="display:flex;gap:6px">
-              <textarea id="cgChatInput" rows="2" class="tv-input" style="flex:1;min-height:42px;resize:none;font-size:12px" placeholder="在这里给${esc(agentName)}发消息，左侧她的手机会立刻收到并回复…">${esc(C.chatInput)}</textarea>
+              <textarea id="cgChatInput" rows="2" class="tv-input" style="flex:1;min-height:42px;resize:none;font-size:12px" placeholder="在这里给${esc(agentName)}发消息（支持 Ctrl+V 粘贴图片）…">${esc(C.chatInput)}</textarea>
               <button type="button" class="btn pri" id="cgChatSend" style="align-self:stretch" ${C.chatBusy ? "disabled" : ""}>${C.chatBusy ? "回复中" : "发送"}</button>
             </div>
           </div>
@@ -943,6 +1034,7 @@
     const shownLoops = C.loopFilter === "all" ? loops : activeLoops;
     const filteredBeliefs = (C.beliefs || []).filter((b) => C.beliefFilter === "all" || b.status === C.beliefFilter);
     const vp = C.boot?.vectorProgress || { totalEvents: C.eventsData.total || 0, vectorizedEvents: 0, dim: 0, pct: 0 };
+    const ve = C.boot?.vectorEngine || {};
 
     return `
       <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;max-width:100%">
@@ -959,11 +1051,11 @@
             <button class="btn" data-cg-go="cognita_graph">🕸️ 在 3D 图谱中查看 →</button>
           </div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:4px;border-top:1px solid rgba(56,189,248,0.18);font-size:12px">
-            <span style="color:#7dd3fc;font-weight:700">⚡ SQLite WAL + 1024维向量库</span>
+            <span style="color:#7dd3fc;font-weight:700">⚡ 全量内存向量索引 (${ve.totalVectors ?? vp.vectorizedEvents ?? 0}条)</span>
             <div style="flex:1;min-width:140px;max-width:260px;height:7px;background:rgba(148,163,184,0.2);border-radius:999px;overflow:hidden">
               <div style="width:${Math.min(100, vp.pct || 0)}%;height:100%;background:linear-gradient(90deg,#38bdf8,#34d399)"></div>
             </div>
-            <span class="muted">已向量化 ${vp.vectorizedEvents || 0} / ${vp.totalEvents || 0} (${vp.pct || 0}%${vp.dim ? ` · ${vp.dim}维` : ""})</span>
+            <span class="muted">已向量化 ${vp.vectorizedEvents || 0} / ${vp.totalEvents || 0} (${vp.pct || 0}%${vp.dim ? ` · ${vp.dim}维 1-bit+Float32` : ""})</span>
             <button class="btn" style="padding:2px 9px;font-size:11px" id="cgVecBackfillBtn" ${C.vecBusy ? "disabled" : ""}>${C.vecBusy ? "向量化中…" : "⚡ 一键补全向量"}</button>
           </div>
         </div>
@@ -1073,6 +1165,8 @@
                       </div>
                       <div class="tv-bar-wrap">
                         <button class="btn" style="padding:1px 8px;font-size:11px;${tp.pinned ? "color:#fbbf24;border-color:#fbbf24" : ""}" data-cg-tppin="${esc(tp.tid)}:${tp.pinned ? "0" : "1"}">${tp.pinned ? "取消常驻" : "📌 常驻挂载"}</button>
+                        <button class="btn" style="padding:1px 8px;font-size:11px" data-cg-tpedit="${esc(tp.tid)}">✏ 编辑</button>
+                        <button class="btn" style="padding:1px 8px;font-size:11px" data-cg-tpcombine="${esc(tp.tid)}">🔗 合并</button>
                         <button class="btn" style="padding:1px 8px;font-size:11px" data-cg-tpmerge="${esc(tp.tid)}">🔄 立即合并</button>
                         <button class="btn" style="padding:1px 7px;font-size:11px;color:#fda4af" data-cg-tpdel="${esc(tp.tid)}">🗑</button>
                       </div>
@@ -1744,6 +1838,15 @@
     const br = C.bridgeData || {};
     const svList = C.servicesData?.services || [];
     const qq = C.boot?.settings?.qq || {};
+    const tts = C.boot?.settings?.tts || {};
+    const curPrivateMode = qq.privateMode || (qq.replyPrivate === false ? "off" : (qq.ownerOnly ? "owner_only" : "all"));
+    const curGroupMode = qq.groupMode || (qq.groupAtOnly === false ? "all" : "at_only");
+    const curReplyFormat = qq.replyFormat || (tts.enabled && tts.sendQqVoice ? "both" : "text");
+    const curGroupProb = Math.max(0, Math.min(100, Number(qq.groupReplyProb ?? 25)));
+    const curFriendWl = qq.friendWhitelist ?? qq.whitelist ?? "";
+    const curFriendBl = qq.friendBlacklist ?? qq.blacklist ?? "";
+    const curGroupWl = qq.groupWhitelist ?? "";
+    const curGroupBl = qq.groupBlacklist ?? "";
 
     return `
       <div style="display:grid;gap:12px">
@@ -1775,7 +1878,7 @@
 
         <div class="tv-split-2">
           <!-- 2. QQ OneBot (SnowLuma) Bridge -->
-          <div class="card" style="display:grid;gap:9px;align-content:start">
+          <div class="card" style="display:grid;gap:10px;align-content:start">
             <div class="tv-bar-wrap" style="justify-content:space-between">
               <strong>📡 QQ OneBot v11 桥接（SnowLuma · 会话级串行 FIFO 队列）</strong>
               <span class="tv-tag" style="color:${br.on ? "#34d399" : "#fbbf24"}">${br.on ? `已连接 (${br.selfId || "在线"})` : br.connecting ? "连接中…" : "未连接"}</span>
@@ -1784,30 +1887,78 @@
               收消息 ${br.recv || 0} · 发消息 ${br.sent || 0} · 目标：<code>${esc(br.url || "ws://127.0.0.1:3001/")}</code>
               ${br.lastErr ? `<div style="color:#fb7185;margin-top:3px">${esc(br.lastErr)}</div>` : ""}
             </div>
-            <div class="tv-grid-2">
-              <label class="tv-field"><span>SnowLuma 目录（留空 WS 时自动读取端口）</span><input id="cgQqDir" class="tv-input" value="${esc(qq.snowDir || "")}" placeholder="可选：填写本地 SnowLuma 目录" /></label>
-              <label class="tv-field"><span>手动 OneBot WS 地址（可选）</span><input id="cgQqWs" class="tv-input" value="${esc(qq.wsUrl || "")}" placeholder="如 ws://127.0.0.1:3001/" /></label>
-              <label class="tv-field"><span>主人 QQ 号</span><input id="cgQqOwner" class="tv-input" value="${esc(qq.ownerQQ || "")}" placeholder="输入你的 QQ 号" /></label>
-              <label class="tv-field"><span>白名单（逗号/空格分隔，留空放行）</span><input id="cgQqWl" class="tv-input" value="${esc(qq.whitelist || "")}" /></label>
+
+            <!-- 2a. 连接配置 -->
+            <div style="display:grid;gap:8px;padding:10px;border-radius:8px;background:rgba(15,23,42,0.52);border:1px solid rgba(56,189,248,0.2)">
+              <strong style="font-size:12px;color:#7dd3fc">🔌 连接与基础信息</strong>
+              <div class="tv-grid-2">
+                <label class="tv-field"><span>SnowLuma 目录（留空 WS 自动读端口）</span><input id="cgQqDir" class="tv-input" value="${esc(qq.snowDir || "")}" placeholder="可选：填写本地 OneBot 客户端目录" /></label>
+                <label class="tv-field"><span>手动 OneBot WS 地址（可选）</span><input id="cgQqWs" class="tv-input" value="${esc(qq.wsUrl || "")}" placeholder="如 ws://127.0.0.1:3001/" /></label>
+              </div>
+              <label class="tv-field"><span>主人 QQ 号（私聊拥有最高优先权）</span><input id="cgQqOwner" class="tv-input" value="${esc(qq.ownerQQ || "")}" placeholder="输入你的 QQ 号" /></label>
             </div>
-            <div class="tv-grid-2">
-              <label class="tv-field"><span>群聊回复策略</span>
-                <select id="cgQqGroupMode" class="tv-input">
-                  <option value="off" ${(qq.groupMode || (qq.groupAtOnly === false ? "all" : "at_only")) === "off" ? "selected" : ""}>🚫 群聊完全不回复</option>
-                  <option value="at_only" ${(qq.groupMode || (qq.groupAtOnly === false ? "all" : "at_only")) === "at_only" ? "selected" : ""}>@ 群聊仅被 @ 时回复</option>
-                  <option value="all" ${(qq.groupMode || (qq.groupAtOnly === false ? "all" : "at_only")) === "all" ? "selected" : ""}>💬 群聊全部回复</option>
+
+            <!-- 2b. 回复方向、概率与输出形式 -->
+            <div style="display:grid;gap:8px;padding:10px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.26)">
+              <strong style="font-size:12px;color:#7dd3fc">🧭 回复方向、概率与输出形式</strong>
+              <div class="tv-bar-wrap" style="gap:14px">
+                <label class="tv-chk"><input type="checkbox" id="cgQqAuto" ${qq.autoReply ? "checked" : ""} /> 开启 QQ 自动回复总开关</label>
+                <label class="tv-chk"><input type="checkbox" id="cgQqQuietMute" ${qq.quietMuteReply ? "checked" : ""} /> 静默时段免打扰</label>
+              </div>
+              <label class="tv-field">
+                <span>QQ 回复形式（文字 / 语音二选一，或双发）</span>
+                <select id="cgQqReplyFormat" class="tv-input">
+                  <option value="text" ${curReplyFormat === "text" ? "selected" : ""}>💬 仅文字回复（默认）</option>
+                  <option value="voice" ${curReplyFormat === "voice" ? "selected" : ""}>🎙 仅语音条回复（合成失败自动降级文字）</option>
+                  <option value="both" ${curReplyFormat === "both" ? "selected" : ""}>💬+🎙 文字 + 语音条双发（可选）</option>
                 </select>
               </label>
-              <label class="tv-field"><span>同会话回复冷却 (秒，0=不限)</span><input id="cgQqCooldown" type="number" min="0" max="3600" class="tv-input" value="${esc(qq.replyCooldownSec ?? 0)}" /></label>
+              <div class="tv-grid-2">
+                <label class="tv-field">
+                  <span>私聊回复策略</span>
+                  <select id="cgQqPrivateMode" class="tv-input">
+                    <option value="owner_only" ${curPrivateMode === "owner_only" ? "selected" : ""}>👑 仅回复主人 QQ</option>
+                    <option value="all" ${curPrivateMode === "all" ? "selected" : ""}>💬 回复全部好友（受黑白名单约束）</option>
+                    <option value="whitelist_only" ${curPrivateMode === "whitelist_only" ? "selected" : ""}>✅ 仅回复好友白名单 + 主人</option>
+                    <option value="off" ${curPrivateMode === "off" ? "selected" : ""}>🚫 关闭私聊自动回复</option>
+                  </select>
+                </label>
+                <label class="tv-field">
+                  <span>群聊回复策略</span>
+                  <select id="cgQqGroupMode" class="tv-input">
+                    <option value="off" ${curGroupMode === "off" ? "selected" : ""}>🚫 群聊完全不回复</option>
+                    <option value="at_only" ${curGroupMode === "at_only" ? "selected" : ""}>@ 仅被 @ 或喊名字时回复</option>
+                    <option value="prob" ${curGroupMode === "prob" ? "selected" : ""}>🎲 按概率随机插话（+ @ 必回）</option>
+                    <option value="all" ${curGroupMode === "all" ? "selected" : ""}>💬 群聊全部消息都回复</option>
+                  </select>
+                </label>
+              </div>
+              <div style="display:grid;gap:6px;padding:8px;border-radius:6px;background:rgba(15,23,42,0.55);border:1px solid ${curGroupMode === "prob" ? "rgba(52,211,153,0.45)" : "rgba(148,163,184,0.18)"}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px">
+                  <span style="color:${curGroupMode === "prob" ? "#34d399" : "#94a3b8"};font-weight:700">🎲 群聊随机回复概率：${curGroupProb}%${curGroupMode === "prob" ? "（生效中）" : "（群聊策略选「按概率」时生效）"}</span>
+                  <input id="cgQqGroupProb" type="number" min="0" max="100" class="tv-input" style="width:72px;height:26px;font-size:12px;text-align:center" value="${curGroupProb}" />
+                </div>
+                <input id="cgQqGroupProbRange" type="range" min="0" max="100" step="1" value="${curGroupProb}" style="width:100%;accent-color:#38bdf8" />
+                <label class="tv-chk" style="font-size:11.5px"><input type="checkbox" id="cgQqGroupAtAlways" ${qq.groupAtAlwaysReply !== false ? "checked" : ""} /> 概率模式下，群内被 @ 或喊名字时 100% 必回</label>
+              </div>
+              <div class="tv-grid-2">
+                <label class="tv-field"><span>同会话回复冷却 (秒，0=不限)</span><input id="cgQqCooldown" type="number" min="0" max="3600" class="tv-input" value="${esc(qq.replyCooldownSec ?? 0)}" /></label>
+                <label class="tv-field"><span>忽略关键词（逗号/空格分隔）</span><input id="cgQqIgnoreKw" class="tv-input" value="${esc(qq.ignoreKeywords || "")}" placeholder="如：广告 抽奖 机器人" /></label>
+              </div>
             </div>
-            <label class="tv-field"><span>忽略关键词（命中不回复，逗号/空格分隔）</span><input id="cgQqIgnoreKw" class="tv-input" value="${esc(qq.ignoreKeywords || "")}" placeholder="如：广告 抽奖 机器人" /></label>
-            <label class="tv-field"><span>黑名单（逗号/空格分隔）</span><input id="cgQqBl" class="tv-input" value="${esc(qq.blacklist || "")}" /></label>
-            <div class="tv-grid-2" style="gap:6px">
-              <label class="tv-chk"><input type="checkbox" id="cgQqAuto" ${qq.autoReply ? "checked" : ""} /> 开启 QQ 自动回复总开关</label>
-              <label class="tv-chk"><input type="checkbox" id="cgQqPrivate" ${qq.replyPrivate !== false ? "checked" : ""} /> 允许私聊自动回复</label>
-              <label class="tv-chk"><input type="checkbox" id="cgQqOwnerOnly" ${qq.ownerOnly ? "checked" : ""} /> 仅回复主人 QQ（忽略他人）</label>
-              <label class="tv-chk"><input type="checkbox" id="cgQqQuietMute" ${qq.quietMuteReply ? "checked" : ""} /> 静默时段自动免打扰不回复</label>
+
+            <!-- 2c. 好友与群聊独立黑白名单 -->
+            <div style="display:grid;gap:8px;padding:10px;border-radius:8px;background:rgba(15,23,42,0.52);border:1px solid rgba(244,63,94,0.22)">
+              <strong style="font-size:12px;color:#fda4af">🛡️ 好友与群聊独立黑白名单</strong>
+              <div class="tv-grid-2">
+                <label class="tv-field"><span>好友白名单（QQ号，留空放行）</span><input id="cgQqFriendWl" class="tv-input" value="${esc(curFriendWl)}" placeholder="多个用空格或逗号分隔" /></label>
+                <label class="tv-field"><span>群聊白名单（群号，留空放行）</span><input id="cgQqGroupWl" class="tv-input" value="${esc(curGroupWl)}" placeholder="多个用空格或逗号分隔" /></label>
+                <label class="tv-field"><span>好友黑名单（QQ号，优先生效）</span><input id="cgQqFriendBl" class="tv-input" value="${esc(curFriendBl)}" placeholder="拦截私聊与群内该发言人" /></label>
+                <label class="tv-field"><span>群聊黑名单（群号，优先生效）</span><input id="cgQqGroupBl" class="tv-input" value="${esc(curGroupBl)}" placeholder="彻底屏蔽这些群" /></label>
+              </div>
+              <div class="muted" style="font-size:11px">优先级：黑名单 &gt; 白名单（留空表示不限）；主人 QQ 私聊不受好友黑白名单误拦。</div>
             </div>
+
             <div class="tv-bar-wrap">
               <button class="btn pri" id="cgBridgeStart">🔌 连接 QQ</button>
               <button class="btn" id="cgBridgeStop" style="color:#fda4af">⏏ 断开连接</button>
@@ -1817,11 +1968,21 @@
             <pre class="tv-pre-box" style="max-height:150px;font-size:11px">${esc((br.logs || []).join("\n") || "(等待连接 SnowLuma OneBot WS…)")}</pre>
           </div>
 
-          <!-- 3. Breeze TTS 2 Voice Synthesizer -->
+          <!-- 3. Breeze TTS 2 / Multi-Engine Voice Preview -->
           <div class="card" style="display:grid;gap:10px;align-content:start">
-            <strong>🔊 小鲸鱼语音试听舱（Breeze TTS 2 · 本地端口 8080）</strong>
+            <strong>🔊 小鲸鱼语音开关与试听舱</strong>
             <div class="muted" style="font-size:12px">
-              启动上方「语音合成 (Breeze TTS 2)」后，可在此试听或在「💬 聊天与手机」点击每条消息右上角 🔊 直接朗读。
+              优先级：核配置自定义 TTS API → 本地 Breeze TTS 2 (8080) → 浏览器原生中文语音兜底。
+            </div>
+            <div style="display:grid;gap:8px;padding:10px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.22)">
+              <div class="tv-bar-wrap" style="gap:14px">
+                <label class="tv-chk" style="font-size:12px"><input type="checkbox" id="cgTtsEnabled" ${tts.enabled ? "checked" : ""} /> 开启聊天语音功能</label>
+                <label class="tv-chk" style="font-size:12px"><input type="checkbox" id="cgTtsAutoWeb" ${tts.autoPlayWeb ? "checked" : ""} /> 网页聊天自动朗读</label>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;padding-top:4px;border-top:1px solid rgba(56,189,248,0.16)">
+                <span class="muted">当前语音接口：<strong style="color:#e2e8f0">${tts.url ? esc(tts.url) : "本地 Breeze TTS 2 (:8080) / 浏览器兜底"}</strong></span>
+                <button type="button" class="btn" style="padding:2px 9px;font-size:11px" data-cg-go="cognita_settings">⚙ 前往核配置修改语音与模型 API →</button>
+              </div>
             </div>
             <textarea id="cgTtsInp" class="tv-textarea" style="min-height:90px">${esc(C.ttsText)}</textarea>
             <div class="tv-bar-wrap">
@@ -1841,29 +2002,127 @@
     if (!C.loaded) { ensureLoaded(); return `<div class="empty"><span class="spin"></span> 正在加载认知核配置…</div>`; }
     const st = C.boot?.settings || {};
     const stats = C.boot?.stats || {};
+    const activeApiMode = st.apiMode === "custom" ? "custom" : "relay";
+    const shownApiTab = C.apiTab || activeApiMode;
+    const cust = st.customApi || {};
+    const tts = st.tts || {};
+
+    const renderTtsApiBlock = () => `
+      <div style="margin-top:10px;padding:10px;border-radius:8px;background:rgba(15,23,42,0.52);border:1px solid rgba(56,189,248,0.2);display:grid;gap:8px">
+        <div class="tv-bar-wrap" style="justify-content:space-between">
+          <strong style="font-size:12.5px;color:#7dd3fc">🔊 语音合成 TTS API（OpenAI /audio/speech 兼容 · 留空用本地 Breeze 8080 / 浏览器兜底）</strong>
+          <div class="tv-bar-wrap" style="gap:6px">
+            <button type="button" class="btn" style="padding:2px 10px;font-size:11.5px" id="cgTestTtsApiBtn" ${C.ttsApiTestState?.busy ? "disabled" : ""}>${C.ttsApiTestState?.busy ? "测试中…" : "🧪 测试语音"}</button>
+            <button type="button" class="btn pri" style="padding:2px 10px;font-size:11.5px" id="cgSaveTtsApiBtn">💾 保存语音 API</button>
+          </div>
+        </div>
+        <div class="tv-grid-2">
+          <label class="tv-field"><span>TTS Base URL / 完整地址</span><input id="cgTtsUrl" class="tv-input" value="${esc(tts.url || "")}" placeholder="如 http://127.0.0.1:5050/v1/audio/speech" /></label>
+          <label class="tv-field"><span>TTS API Key（可选）</span><input id="cgTtsApiKey" type="password" class="tv-input" value="${esc(tts.apiKey || "")}" placeholder="留空表示无需鉴权" /></label>
+          <label class="tv-field"><span>TTS 模型名称</span><input id="cgTtsModel" class="tv-input" value="${esc(tts.model || "tts-1")}" placeholder="tts-1" /></label>
+          <label class="tv-field"><span>音色 Voice</span><input id="cgTtsVoice" class="tv-input" value="${esc(tts.voice || "default")}" placeholder="default / alloy" /></label>
+        </div>
+        ${C.ttsApiTestState?.msg ? `<div style="font-size:11.5px;color:${C.ttsApiTestState.ok ? "#34d399" : (C.ttsApiTestState.warn ? "#fbbf24" : "#fb7185")}">${esc(C.ttsApiTestState.msg)}</div>` : ""}
+      </div>`;
 
     return `
       <div style="display:grid;gap:12px">
-        <div class="card">
-          <strong style="font-size:15px">🎛 五角色模型直连矩阵（均直连本机中转站 · 选中即自动保存）</strong>
-          <div style="display:grid;gap:8px;margin-top:10px">
-            ${ROLE_META.map((rm) => {
-              const cfg = st.models?.[rm.key] || {};
-              const models = getModels(cfg.model);
-              return `
-                <div class="tv-ledger-item" style="display:grid;grid-template-columns:160px 1fr 1fr;gap:8px;align-items:center">
-                  <div><strong>${rm.label}</strong><div class="muted" style="font-size:11px">${rm.desc}</div></div>
-                  <select class="tv-input" data-cg-rolekey="${rm.key}" title="选择中转站密钥">
-                    <option value="">默认密钥（自动鉴权）</option>
-                    ${C.localKeys.map((k) => `<option value="${esc(k.key)}" ${cfg.key === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
-                  </select>
-                  <select class="tv-input" data-cg-rolemod="${rm.key}" title="选择中转站模型">
-                    <option value="">（未指定 / 跟随主对话）</option>
-                    ${models.map((m) => `<option value="${esc(m)}" ${cfg.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-                  </select>
-                </div>`;
-            }).join("")}
+        <div class="card" style="display:grid;gap:10px">
+          <div class="tv-bar-wrap" style="justify-content:space-between;align-items:center;border-bottom:1px solid rgba(56,189,248,0.22);padding-bottom:10px">
+            <div style="display:grid;gap:4px">
+              <strong style="font-size:15px">🔌 认知核 API 与模型中枢（所有 API 统一在此管理）</strong>
+              <div class="muted" style="font-size:11.5px">可在「本机中转站 API」与「自定义外部 API」两个配置页间自由切换，两套配置独立保存、互不覆盖。</div>
+            </div>
+            <div class="tv-bar-wrap" style="gap:8px">
+              <div class="tv-subtabs">
+                <button type="button" class="btn ${shownApiTab === "relay" ? "pri" : ""}" data-cg-apitab="relay">⚡ 本机中转站 API${activeApiMode === "relay" ? " ● 生效中" : ""}</button>
+                <button type="button" class="btn ${shownApiTab === "custom" ? "pri" : ""}" data-cg-apitab="custom">🌐 自定义外部 API${activeApiMode === "custom" ? " ● 生效中" : ""}</button>
+              </div>
+              ${shownApiTab !== activeApiMode
+                ? `<button type="button" class="btn pri" id="cgActivateApiMode" data-cg-targetmode="${shownApiTab}">✅ 切换并启用${shownApiTab === "custom" ? "自定义 API" : "本机中转站"}</button>`
+                : `<span class="tv-tag" style="color:#34d399;border-color:rgba(52,211,153,0.45)">✓ 当前大脑正使用此通道</span>`}
+            </div>
           </div>
+
+          ${shownApiTab === "relay" ? `
+            <div style="display:grid;gap:8px">
+              <div class="muted" style="font-size:12px">直连本软件内置 OpenCode Go 中转站（<code>http://127.0.0.1:8787/v1</code>）· 下拉选中即自动保存：</div>
+              ${ROLE_META.map((rm) => {
+                const cfg = st.models?.[rm.key] || {};
+                const models = getModels(cfg.model);
+                const rts = C.roleTestState[`relay:${rm.key}`];
+                return `
+                  <div class="tv-ledger-item" style="display:grid;gap:4px">
+                    <div style="display:grid;grid-template-columns:155px 1fr 1fr auto;gap:8px;align-items:center">
+                      <div><strong>${rm.label}</strong><div class="muted" style="font-size:11px">${rm.desc}</div></div>
+                      <select class="tv-input" data-cg-rolekey="${rm.key}" title="选择中转站密钥">
+                        <option value="">默认密钥（自动鉴权）</option>
+                        ${C.localKeys.map((k) => `<option value="${esc(k.key)}" ${cfg.key === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
+                      </select>
+                      <select class="tv-input" data-cg-rolemod="${rm.key}" title="选择中转站模型">
+                        <option value="">（未指定 / 跟随主对话）</option>
+                        ${models.map((m) => `<option value="${esc(m)}" ${cfg.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+                      </select>
+                      <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px;white-space:nowrap" data-cg-roletest="relay:${rm.key}" ${rts?.busy ? "disabled" : ""}>${rts?.busy ? "测试中…" : "🧪 测试"}</button>
+                    </div>
+                    ${rts?.msg ? `<div style="font-size:11px;padding-left:163px;color:${rts.ok ? "#34d399" : "#fb7185"}">${esc(rts.msg)}</div>` : ""}
+                  </div>`;
+              }).join("")}
+            </div>
+            <div style="padding:10px;border-radius:8px;background:rgba(15,23,42,0.52);border:1px solid rgba(56,189,248,0.2);display:grid;gap:8px">
+              <strong style="font-size:12.5px;color:#7dd3fc">⚡ 向量嵌入服务 API（本地 bge-m3 / Ollama / OpenAI 兼容端点）</strong>
+              <div class="tv-grid-3">
+                <label class="tv-field"><span>嵌入服务 Base URL</span><input id="cgEmbedUrl" class="tv-input" value="${esc(st.models?.embed?.url || "http://127.0.0.1:11434/v1")}" placeholder="http://127.0.0.1:11434/v1" /></label>
+                <label class="tv-field"><span>嵌入 API Key（可选）</span><input id="cgEmbedKey" type="password" class="tv-input" value="${esc(st.models?.embed?.key || "")}" placeholder="ollama / 留空" /></label>
+                <label class="tv-field"><span>嵌入模型名称</span><input id="cgEmbedModel" class="tv-input" value="${esc(st.models?.embed?.model || "bge-m3")}" placeholder="bge-m3" /></label>
+              </div>
+            </div>
+            ${renderTtsApiBlock()}
+          ` : `
+            <div style="display:grid;gap:10px">
+              <div style="padding:10px;border-radius:8px;background:rgba(56,189,248,0.07);border:1px solid rgba(56,189,248,0.28);display:grid;gap:8px">
+                <strong style="font-size:12.5px;color:#7dd3fc">🌐 全局默认自定义 OpenAI 兼容端点（各角色留空时自动继承）</strong>
+                <div class="tv-grid-2">
+                  <label class="tv-field"><span>自定义 Base URL</span><input id="cgCustBaseUrl" class="tv-input" value="${esc(cust.baseUrl || "")}" placeholder="如 https://api.deepseek.com/v1 或 https://api.openai.com/v1" /></label>
+                  <label class="tv-field"><span>自定义 API Key</span><input id="cgCustApiKey" type="password" class="tv-input" value="${esc(cust.apiKey || "")}" placeholder="sk-..." /></label>
+                </div>
+                <div class="tv-bar-wrap" style="gap:8px">
+                  <button type="button" class="btn" id="cgCustTestBtn" ${C.customApiTesting ? "disabled" : ""}>${C.customApiTesting ? "探测中…" : "🧪 测试连通并拉取模型"}</button>
+                  <button type="button" class="btn pri" id="cgCustSaveBtn">💾 保存自定义 API 配置</button>
+                </div>
+                ${C.customApiStatus ? `
+                  <div style="font-size:12px;color:${C.customApiStatus.ok ? "#34d399" : "#fb7185"}">
+                    ${C.customApiStatus.ok
+                      ? `✓ 连接成功（${C.customApiStatus.latencyMs}ms）· 拉取到 ${C.customApiStatus.models?.length || 0} 个模型，已填充至下方候选列表`
+                      : `✕ 连接失败：${esc(C.customApiStatus.error || "请检查 Base URL 与 API Key")}`}
+                  </div>` : ""}
+              </div>
+
+              <datalist id="cgCustModelList">
+                ${(C.customModelsFetched || []).map((m) => `<option value="${esc(m)}"></option>`).join("")}
+              </datalist>
+
+              <div style="display:grid;gap:8px">
+                <div class="muted" style="font-size:12px">五角色自定义模型配置（每个角色可独立指定模型名，URL/Key 留空则继承上方全局端点）：</div>
+                ${ROLE_META.map((rm) => {
+                  const rCfg = cust.models?.[rm.key] || {};
+                  const rts = C.roleTestState[`custom:${rm.key}`];
+                  return `
+                    <div class="tv-ledger-item" style="display:grid;gap:4px">
+                      <div style="display:grid;grid-template-columns:145px 1fr 1fr 0.85fr auto;gap:8px;align-items:center">
+                        <div><strong>${rm.label}</strong><div class="muted" style="font-size:11px">${rm.desc}</div></div>
+                        <input class="tv-input" list="cgCustModelList" data-cg-cmod="${rm.key}" value="${esc(rCfg.model || "")}" placeholder="${rm.key === "embed" ? "bge-m3（留空用本地）" : "模型名（如 deepseek-chat）"}" />
+                        <input class="tv-input" data-cg-curl="${rm.key}" value="${esc(rCfg.url || "")}" placeholder="独立 Base URL（留空继承全局）" />
+                        <input class="tv-input" type="password" data-cg-ckey="${rm.key}" value="${esc(rCfg.key || "")}" placeholder="独立 Key（留空继承全局）" />
+                        <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px;white-space:nowrap" data-cg-roletest="custom:${rm.key}" ${rts?.busy ? "disabled" : ""}>${rts?.busy ? "测试中…" : "🧪 测试"}</button>
+                      </div>
+                      ${rts?.msg ? `<div style="font-size:11px;padding-left:153px;color:${rts.ok ? "#34d399" : "#fb7185"}">${esc(rts.msg)}</div>` : ""}
+                    </div>`;
+                }).join("")}
+              </div>
+              ${renderTtsApiBlock()}
+            </div>
+          `}
         </div>
 
         <div class="tv-split-2">
@@ -1919,9 +2178,6 @@
                 <button class="btn pri" id="cgSaveAddressing">💾 保存称呼设置</button>
               </div>
             </div>
-            <label class="tv-field"><span>本地向量服务地址 (embed URL · 11434 或 18765)</span>
-              <input id="cgEmbedUrl" class="tv-input" value="${esc(st.models?.embed?.url || "http://127.0.0.1:11434/v1")}" placeholder="http://127.0.0.1:11434/v1" />
-            </label>
             <div class="tv-grid-2">
               <label class="tv-field"><span>热上下文保留轮数 (8–50 轮，默认 24 轮=48 条)</span>
                 <input id="cgRecentRounds" type="number" min="8" max="50" class="tv-input" value="${esc(st.budget?.recentRounds ?? 24)}" />
@@ -1935,7 +2191,21 @@
             </label>
             <div class="tv-bar-wrap">
               <button class="btn pri" id="cgBackupBtn">💾 立即备份快照</button>
+              <button class="btn" id="cgRefreshBackupsBtn">🔄 刷新备份列表</button>
               <button class="btn" id="cgReimportBtn">📥 重新只读导入外部记忆目录</button>
+            </div>
+            <div style="padding:10px;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.22);display:grid;gap:6px">
+              <strong style="font-size:12.5px;color:#7dd3fc">📦 历史备份快照 (${(C.backups || []).length} 份 · 恢复前自动留底)</strong>
+              <div style="display:grid;gap:5px;max-height:170px;overflow-y:auto">
+                ${(C.backups || []).map((b) => `
+                  <div class="tv-ledger-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;font-size:11.5px">
+                    <div style="min-width:0">
+                      <div style="color:#e2e8f0;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(b.file)}</div>
+                      <div class="muted" style="font-size:10.5px">${fmtTime(b.createdAt || b.mtime)} · ${fmtBytes(b.size)} · 结论 ${b.beliefsCount ?? "-"} · 约定 ${b.loopsCount ?? "-"}</div>
+                    </div>
+                    <button type="button" class="btn" style="padding:2px 8px;font-size:11px;flex-shrink:0" data-cg-restorebk="${esc(b.file)}">↩ 一键恢复</button>
+                  </div>`).join("") || `<div class="muted" style="font-size:11.5px">${C.backupsBusy ? "正在读取备份目录…" : "暂无备份快照，点击上方「💾 立即备份快照」创建第一份~"}</div>`}
+              </div>
             </div>
           </div>
         </div>
@@ -2063,7 +2333,7 @@
           ...extra,
         };
         C.brainSnap = await api("/api/cognita/brain/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ antiCliche: nextAc }) });
-        showToast("🧹 去鱼八股规则已保存生效", "ok");
+        showToast("🧹 去套话规则已保存生效", "ok");
         rerender();
       };
       root.querySelector("#cgAcSaveBtn")?.addEventListener("click", () => saveAntiCliche());
@@ -2071,14 +2341,14 @@
         btn.onclick = () => saveAntiCliche({ level: btn.dataset.cgAclv });
       });
       root.querySelector("#cgAcTestBtn")?.addEventListener("click", async () => {
-        const sample = prompt("输入一句含鱼八股味的测试台词：", "行，我认。这句话比之前的都重，这话我记下了。睡吧，我守着，你认吗？");
+        const sample = prompt("输入一句含套话味的测试台词：", "行，我认。这句话比之前的都重，这话我记下了。睡吧，我守着，你认吗？");
         if (!sample) return;
         const r = await api("/api/cognita/brain/anti-cliche/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: sample }) });
         showToast(`Hard:${(r.hardHits || []).length} Soft:${(r.softHits || []).length} Shape:${(r.shapeHits || []).length} · ${r.needsBounce ? "触发整句退回重说" : "安全放行"}`, r.needsBounce ? "err" : "ok");
       });
       root.querySelector("#cgAcResetBtn")?.addEventListener("click", async () => {
         C.brainSnap = await api("/api/cognita/brain/anti-cliche/reset", { method: "POST" });
-        showToast("已恢复完整 dsh-yubagu 鱼八股词库", "ok");
+        showToast("已恢复完整防套话词库", "ok");
         rerender();
       });
     }
@@ -2088,19 +2358,67 @@
       root.querySelector("#cgChatModel")?.addEventListener("change", (e) => {
         saveSettingsPatch({ models: { main: { model: e.target.value } } }, `主对话模型已保存：${e.target.value}`);
       });
+      const addImageFiles = (files) => {
+        const list = Array.from(files || []).filter((f) => String(f.type || "").startsWith("image/"));
+        if (!list.length) return;
+        const remain = Math.max(0, 4 - C.pendingImages.length);
+        if (!remain) { showToast("单轮最多附加 4 张图片", "err"); return; }
+        list.slice(0, remain).forEach((file) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === "string") {
+              C.pendingImages.push(reader.result);
+              rerender();
+            }
+          };
+          reader.readAsDataURL(file);
+        });
+      };
+      root.querySelector("#cgChatImgBtn")?.addEventListener("click", () => {
+        root.querySelector("#cgChatImgInput")?.click();
+      });
+      root.querySelector("#cgChatImgInput")?.addEventListener("change", (e) => {
+        addImageFiles(e.target.files);
+        e.target.value = "";
+      });
+      root.querySelector("#cgChatInput")?.addEventListener("paste", (e) => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        const imgs = [];
+        for (const it of items) {
+          if (it.kind === "file" && it.type.startsWith("image/")) {
+            const f = it.getAsFile();
+            if (f) imgs.push(f);
+          }
+        }
+        if (imgs.length) {
+          e.preventDefault();
+          addImageFiles(imgs);
+          showToast(`已粘贴 ${imgs.length} 张图片`, "ok");
+        }
+      });
+      root.querySelectorAll("[data-cg-rmimg]").forEach((b) => {
+        b.onclick = () => {
+          C.pendingImages.splice(Number(b.dataset.cgRmimg), 1);
+          rerender();
+        };
+      });
       const sendChat = async () => {
         const ta = root.querySelector("#cgChatInput");
-        const text = (ta?.value || "").trim();
-        if (!text || C.chatBusy) return;
+        const rawText = (ta?.value || "").trim();
+        const imgs = C.pendingImages.slice();
+        if ((!rawText && !imgs.length) || C.chatBusy) return;
+        const text = rawText || `发了 ${imgs.length} 张图片给你，看看这是什么~`;
         C.chatInput = "";
-        C.chatHistory.push({ role: "user", author: C.boot?.settings?.ownerName || "小柒", text, at: Date.now() });
+        C.pendingImages = [];
+        C.chatHistory.push({ role: "user", author: C.boot?.settings?.ownerName || "小柒", text: imgs.length ? `[图片×${imgs.length}] ${text}` : text, at: Date.now() });
         C.chatBusy = true;
         rerender();
         try {
           const r = await api("/api/cognita/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text }),
+            body: JSON.stringify({ text, images: imgs }),
           });
           C.chatHistory.push({
             role: "assistant",
@@ -2118,11 +2436,15 @@
             C.boot.stats.eventsCount = (C.boot.stats.eventsCount || 0) + 2;
             if (r.trace) C.boot.thoughts = [{ ...r.trace, userPreview: text.slice(0, 60) }, ...(C.boot.thoughts || [])].slice(0, 30);
           }
+          if (C.boot?.settings?.tts?.enabled && C.boot?.settings?.tts?.autoPlayWeb && r.reply) {
+            playTtsText(r.reply, { silentToast: true });
+          }
         } catch (e) {
           showToast("大脑响应失败：" + e.message, "err");
         } finally {
           C.chatBusy = false;
           rerender();
+          syncPhoneLive();
         }
       };
       root.querySelector("#cgChatSend")?.addEventListener("click", sendChat);
@@ -2196,24 +2518,72 @@
       });
       root.querySelector("#cgCloseBrowse")?.addEventListener("click", () => { C.browsePage = null; rerender(); });
       root.querySelectorAll("[data-cg-speak]").forEach((btn) => {
+        btn.onclick = () => playTtsText(btn.dataset.cgSpeak);
+      });
+      root.querySelectorAll("[data-cg-regen]").forEach((btn) => {
         btn.onclick = async () => {
+          if (C.chatBusy) return;
+          C.chatBusy = true; rerender();
           try {
-            showToast("正在请求 Breeze TTS 2 合成语音…", "ok");
-            const r = await fetch("/api/cognita/tts/speak", {
+            await api("/api/cognita/chat/regenerate", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: btn.dataset.cgSpeak }),
+              body: JSON.stringify({ assistantEid: btn.dataset.cgRegen }),
             });
-            if (!r.ok) {
-              const j = await r.json().catch(() => ({}));
-              throw new Error(j.error || `HTTP ${r.status}`);
-            }
-            const blob = await r.blob();
-            const audio = new Audio(URL.createObjectURL(blob));
-            audio.play().catch(() => {});
-          } catch (e) {
-            showToast(e.message, "err");
-          }
+            showToast("已重新生成该条回复", "ok");
+          } catch (e) { showToast("重生成失败：" + e.message, "err"); }
+          finally { C.chatBusy = false; await syncPhoneLive(); rerender(); }
+        };
+      });
+      root.querySelectorAll("[data-cg-editmsg]").forEach((btn) => {
+        btn.onclick = async () => {
+          const eid = btn.dataset.cgEditmsg;
+          const cur = C.chatHistory.find((x) => x.eid === eid);
+          const next = prompt("修改这条消息内容（将同步更新 FTS5 与向量记忆）：", cur?.text || "");
+          if (next === null || !next.trim() || next.trim() === (cur?.text || "").trim()) return;
+          try {
+            await api(`/api/cognita/events/${encodeURIComponent(eid)}/edit`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: next.trim() }),
+            });
+            if (cur) cur.text = next.trim();
+            showToast("消息已更新并同步记忆库", "ok");
+            rerender();
+          } catch (e) { showToast("编辑失败：" + e.message, "err"); }
+        };
+      });
+      root.querySelectorAll("[data-cg-pinmsg]").forEach((btn) => {
+        btn.onclick = async () => {
+          const eid = btn.dataset.cgPinmsg;
+          const cur = C.chatHistory.find((x) => x.eid === eid);
+          const pinned = !cur?.pinned;
+          try {
+            await api("/api/cognita/events/pin", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ eid, pinned }),
+            });
+            if (cur) cur.pinned = pinned;
+            showToast(pinned ? "已置顶该条记忆" : "已取消置顶", "ok");
+            rerender();
+          } catch (e) { showToast("操作失败：" + e.message, "err"); }
+        };
+      });
+      root.querySelectorAll("[data-cg-delmsg]").forEach((btn) => {
+        btn.onclick = async () => {
+          const eid = btn.dataset.cgDelmsg;
+          if (!confirm("确认墓碑隐藏这条消息？（可在三层记忆回收站恢复）")) return;
+          try {
+            await api("/api/cognita/events/tombstone", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ eid }),
+            });
+            C.chatHistory = C.chatHistory.filter((x) => x.eid !== eid);
+            showToast("已删除该条消息", "ok");
+            rerender();
+          } catch (e) { showToast("删除失败：" + e.message, "err"); }
         };
       });
 
@@ -2324,6 +2694,55 @@
             showToast(r.skipped ? "当前没有待合并的新分段摘要" : `已完成话题滚动合并（合并 ${r.mergedCount || 0} 段）`, "ok");
           } catch (e) { showToast("合并失败：" + e.message, "err"); }
           finally { C.topicsBusy = false; rerender(); }
+        };
+      });
+      root.querySelectorAll("[data-cg-tpedit]").forEach((b) => {
+        b.onclick = async () => {
+          const tid = b.dataset.cgTpedit;
+          const cur = (C.topics || []).find((x) => x.tid === tid);
+          if (!cur) return;
+          const title = prompt("修改话题标题：", cur.title || "");
+          if (title === null || !title.trim()) return;
+          const summary = prompt("修改话题摘要（留空保持原样）：", cur.summary || "");
+          if (summary === null) return;
+          try {
+            await api(`/api/cognita/topics/${encodeURIComponent(tid)}/edit`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ title: title.trim(), summary: summary.trim() || cur.summary }),
+            });
+            const tp = await api("/api/cognita/topics");
+            C.topics = tp.topics || [];
+            C.graphData = null;
+            showToast("话题档案已更新", "ok");
+            rerender();
+          } catch (e) { showToast("编辑话题失败：" + e.message, "err"); }
+        };
+      });
+      root.querySelectorAll("[data-cg-tpcombine]").forEach((b) => {
+        b.onclick = async () => {
+          const srcTid = b.dataset.cgTpcombine;
+          const src = (C.topics || []).find((x) => x.tid === srcTid);
+          const others = (C.topics || []).filter((x) => x.tid !== srcTid);
+          if (!others.length) { showToast("至少需要 2 个话题档案才能合并", "err"); return; }
+          const menu = others.map((x, i) => `${i + 1}. ${x.title}`).join("\n");
+          const pick = prompt(`要把「${src?.title || srcTid}」合并进哪个目标话题？请输入序号：\n${menu}`, "1");
+          if (pick === null) return;
+          const target = others[Number(pick) - 1];
+          if (!target) { showToast("无效的目标序号", "err"); return; }
+          try {
+            await api("/api/cognita/topics/merge", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ sourceTid: srcTid, targetTid: target.tid }),
+            });
+            const tp = await api("/api/cognita/topics");
+            C.topics = tp.topics || [];
+            C.segments = tp.segments || [];
+            C.graphData = null;
+            showToast(`已将「${src?.title}」合并到「${target.title}」`, "ok");
+            rerender();
+          } catch (e) { showToast("合并话题失败：" + e.message, "err"); }
         };
       });
       root.querySelectorAll("[data-cg-tpdel]").forEach((b) => {
@@ -2747,29 +3166,62 @@
       });
       const saveQqFromDom = async (toastMsg = "QQ 桥接与回复策略已保存") => {
         const gMode = root.querySelector("#cgQqGroupMode")?.value || "off";
+        const pMode = root.querySelector("#cgQqPrivateMode")?.value || "all";
+        const rFmt = root.querySelector("#cgQqReplyFormat")?.value || "text";
+        const gProb = Math.max(0, Math.min(100, Number(root.querySelector("#cgQqGroupProb")?.value ?? 25)));
+        const friendWl = root.querySelector("#cgQqFriendWl")?.value || "";
+        const friendBl = root.querySelector("#cgQqFriendBl")?.value || "";
         await saveSettingsPatch({
           qq: {
             snowDir: root.querySelector("#cgQqDir")?.value || "",
             wsUrl: root.querySelector("#cgQqWs")?.value || "",
             ownerQQ: root.querySelector("#cgQqOwner")?.value || "",
-            whitelist: root.querySelector("#cgQqWl")?.value || "",
-            blacklist: root.querySelector("#cgQqBl")?.value || "",
+            friendWhitelist: friendWl,
+            friendBlacklist: friendBl,
+            groupWhitelist: root.querySelector("#cgQqGroupWl")?.value || "",
+            groupBlacklist: root.querySelector("#cgQqGroupBl")?.value || "",
+            whitelist: friendWl,
+            blacklist: friendBl,
             autoReply: !!root.querySelector("#cgQqAuto")?.checked,
-            replyPrivate: !!root.querySelector("#cgQqPrivate")?.checked,
-            ownerOnly: !!root.querySelector("#cgQqOwnerOnly")?.checked,
+            replyFormat: rFmt,
+            privateMode: pMode,
+            replyPrivate: pMode !== "off",
+            ownerOnly: pMode === "owner_only",
             quietMuteReply: !!root.querySelector("#cgQqQuietMute")?.checked,
             groupMode: gMode,
             groupAtOnly: gMode === "at_only",
+            groupReplyProb: gProb,
+            groupAtAlwaysReply: !!root.querySelector("#cgQqGroupAtAlways")?.checked,
             replyCooldownSec: Math.max(0, Number(root.querySelector("#cgQqCooldown")?.value ?? 0)),
             ignoreKeywords: root.querySelector("#cgQqIgnoreKw")?.value || "",
           },
         }, toastMsg);
       };
       root.querySelector("#cgSaveQq")?.addEventListener("click", () => saveQqFromDom());
-      root.querySelector("#cgQqGroupMode")?.addEventListener("change", () => saveQqFromDom("群聊回复策略已保存"));
+      root.querySelector("#cgQqReplyFormat")?.addEventListener("change", () => saveQqFromDom("QQ 回复形式已保存"));
+      root.querySelector("#cgQqPrivateMode")?.addEventListener("change", () => saveQqFromDom("私聊回复策略已保存"));
+      root.querySelector("#cgQqGroupMode")?.addEventListener("change", async () => {
+        await saveQqFromDom("群聊回复策略已保存");
+        rerender();
+      });
+      root.querySelector("#cgQqGroupProbRange")?.addEventListener("input", (e) => {
+        const num = root.querySelector("#cgQqGroupProb");
+        if (num) num.value = e.target.value;
+      });
+      root.querySelector("#cgQqGroupProbRange")?.addEventListener("change", async () => {
+        await saveQqFromDom("群聊随机回复概率已保存");
+        rerender();
+      });
+      root.querySelector("#cgQqGroupProb")?.addEventListener("change", async (e) => {
+        const v = Math.max(0, Math.min(100, Number(e.target.value ?? 25)));
+        e.target.value = String(v);
+        const rng = root.querySelector("#cgQqGroupProbRange");
+        if (rng) rng.value = String(v);
+        await saveQqFromDom(`群聊随机回复概率已设为 ${v}%`);
+        rerender();
+      });
+      root.querySelector("#cgQqGroupAtAlways")?.addEventListener("change", () => saveQqFromDom("群内 @ 必回设置已保存"));
       root.querySelector("#cgQqAuto")?.addEventListener("change", () => saveQqFromDom("QQ 自动回复开关已保存"));
-      root.querySelector("#cgQqPrivate")?.addEventListener("change", () => saveQqFromDom("私聊回复开关已保存"));
-      root.querySelector("#cgQqOwnerOnly")?.addEventListener("change", () => saveQqFromDom("仅回复主人策略已保存"));
       root.querySelector("#cgQqQuietMute")?.addEventListener("change", () => saveQqFromDom("静默时段免打扰已保存"));
       root.querySelector("#cgBridgeStart")?.addEventListener("click", async () => {
         await saveQqFromDom("");
@@ -2790,27 +3242,24 @@
           showToast("测试消息已发送到主人 QQ", "ok");
         } catch (e) { showToast(e.message, "err"); }
       });
+      const saveTtsSwitch = (toastMsg = "语音开关已保存") => {
+        saveSettingsPatch({
+          tts: {
+            enabled: !!root.querySelector("#cgTtsEnabled")?.checked,
+            autoPlayWeb: !!root.querySelector("#cgTtsAutoWeb")?.checked,
+          },
+        }, toastMsg);
+      };
+      root.querySelector("#cgTtsEnabled")?.addEventListener("change", () => saveTtsSwitch("语音功能开关已保存"));
+      root.querySelector("#cgTtsAutoWeb")?.addEventListener("change", () => saveTtsSwitch("网页自动朗读设置已保存"));
       root.querySelector("#cgTtsInp")?.addEventListener("input", (e) => { C.ttsText = e.target.value; });
       root.querySelector("#cgTtsSpeakBtn")?.addEventListener("click", async () => {
         const text = (root.querySelector("#cgTtsInp")?.value || C.ttsText || "").trim();
         if (!text) return;
         C.ttsBusy = true; rerender();
         try {
-          const r = await fetch("/api/cognita/tts/speak", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text }),
-          });
-          if (!r.ok) {
-            const j = await r.json().catch(() => ({}));
-            throw new Error(j.error || `HTTP ${r.status}`);
-          }
-          const blob = await r.blob();
-          if (C.ttsAudioUrl) try { URL.revokeObjectURL(C.ttsAudioUrl); } catch {}
-          C.ttsAudioUrl = URL.createObjectURL(blob);
-          showToast("语音合成完成", "ok");
-        } catch (e) {
-          showToast(e.message, "err");
+          const res = await playTtsText(text, { updatePreview: true });
+          if (res?.ok && res.mode === "server") showToast("语音合成完成", "ok");
         } finally {
           C.ttsBusy = false; rerender();
         }
@@ -2819,11 +3268,201 @@
 
     // Settings
     if (viewId === "cognita_settings") {
+      root.querySelectorAll("[data-cg-apitab]").forEach((btn) => {
+        btn.onclick = () => {
+          C.apiTab = btn.dataset.cgApitab;
+          rerender();
+        };
+      });
+      const collectCustomApiFromDom = () => {
+        const models = {};
+        ROLE_META.forEach((rm) => {
+          models[rm.key] = {
+            model: (root.querySelector(`[data-cg-cmod="${rm.key}"]`)?.value || "").trim(),
+            url: (root.querySelector(`[data-cg-curl="${rm.key}"]`)?.value || "").trim(),
+            key: (root.querySelector(`[data-cg-ckey="${rm.key}"]`)?.value || "").trim(),
+          };
+        });
+        return {
+          baseUrl: (root.querySelector("#cgCustBaseUrl")?.value || "").trim(),
+          apiKey: (root.querySelector("#cgCustApiKey")?.value || "").trim(),
+          models,
+        };
+      };
+      const activateModeHandler = async (targetMode) => {
+        if (targetMode === "custom") {
+          const domCustom = root.querySelector("#cgCustBaseUrl") ? collectCustomApiFromDom() : (C.boot?.settings?.customApi || {});
+          const hasUrl = Boolean(domCustom.baseUrl || domCustom.models?.main?.url);
+          if (!hasUrl) {
+            showToast("请先填写自定义 Base URL 并保存，再启用自定义 API 模式", "err");
+            return;
+          }
+          if (root.querySelector("#cgCustBaseUrl")) {
+            await saveSettingsPatch({ apiMode: "custom", customApi: domCustom }, "已切换并启用自定义外部 API 模式");
+          } else {
+            await saveSettingsPatch({ apiMode: "custom" }, "已切换并启用自定义外部 API 模式");
+          }
+        } else {
+          await saveSettingsPatch({ apiMode: "relay" }, "已切换并启用本机中转站 API 模式");
+        }
+        C.apiTab = targetMode;
+        rerender();
+      };
+      root.querySelector("#cgActivateApiMode")?.addEventListener("click", (e) => activateModeHandler(e.currentTarget.dataset.cgTargetmode));
+
+      root.querySelectorAll("[data-cg-roletest]").forEach((btn) => {
+        btn.onclick = async () => {
+          const [tab, role] = String(btn.dataset.cgRoletest || "").split(":");
+          const stateKey = `${tab}:${role}`;
+          const kind = role === "embed" ? "embed" : (role === "vision" ? "vision" : "chat");
+          let baseUrl = "";
+          let apiKey = "";
+          let model = "";
+          if (tab === "relay") {
+            if (role === "embed") {
+              baseUrl = (root.querySelector("#cgEmbedUrl")?.value || "").trim();
+              apiKey = (root.querySelector("#cgEmbedKey")?.value || "").trim();
+              model = (root.querySelector("#cgEmbedModel")?.value || "bge-m3").trim();
+            } else {
+              baseUrl = "http://127.0.0.1:8787/v1";
+              apiKey = root.querySelector(`[data-cg-rolekey="${role}"]`)?.value || "";
+              model = root.querySelector(`[data-cg-rolemod="${role}"]`)?.value || (role === "vision" ? "" : (root.querySelector(`[data-cg-rolemod="main"]`)?.value || C.boot?.settings?.models?.main?.model || ""));
+            }
+          } else {
+            const gUrl = (root.querySelector("#cgCustBaseUrl")?.value || "").trim();
+            const gKey = (root.querySelector("#cgCustApiKey")?.value || "").trim();
+            const rUrl = (root.querySelector(`[data-cg-curl="${role}"]`)?.value || "").trim();
+            const rKey = (root.querySelector(`[data-cg-ckey="${role}"]`)?.value || "").trim();
+            const rMod = (root.querySelector(`[data-cg-cmod="${role}"]`)?.value || "").trim();
+            baseUrl = role === "embed" ? rUrl : (rUrl || gUrl);
+            apiKey = rKey || gKey;
+            model = rMod || (role === "embed" ? "bge-m3" : (role === "vision" ? "" : (root.querySelector(`[data-cg-cmod="main"]`)?.value || "").trim()));
+          }
+          C.roleTestState[stateKey] = { busy: true, ok: false, msg: "正在探测…" };
+          rerender();
+          try {
+            const r = await api("/api/cognita/api/test", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ kind, baseUrl, apiKey, model }),
+            });
+            if (r.ok) {
+              const detail = kind === "embed"
+                ? `✓ 嵌入正常 · ${r.dim} 维 · ${r.latencyMs}ms`
+                : (kind === "vision" ? `✓ 视觉识图正常 · ${r.latencyMs}ms` : `✓ 模型连通 · ${r.latencyMs}ms`);
+              C.roleTestState[stateKey] = { busy: false, ok: true, msg: detail };
+              showToast(`${role} ${detail}`, "ok");
+            } else {
+              const errMsg = `✕ ${r.error || "测试失败"}`;
+              C.roleTestState[stateKey] = { busy: false, ok: false, msg: errMsg };
+              showToast(`${role} 测试失败：${r.error || "请检查配置"}`, "err");
+            }
+          } catch (e) {
+            C.roleTestState[stateKey] = { busy: false, ok: false, msg: `✕ ${e.message}` };
+            showToast(`${role} 测试失败：${e.message}`, "err");
+          }
+          rerender();
+        };
+      });
+
+      root.querySelector("#cgTestTtsApiBtn")?.addEventListener("click", async () => {
+        const baseUrl = (root.querySelector("#cgTtsUrl")?.value || "").trim();
+        const apiKey = (root.querySelector("#cgTtsApiKey")?.value || "").trim();
+        const model = (root.querySelector("#cgTtsModel")?.value || "tts-1").trim() || "tts-1";
+        const voice = (root.querySelector("#cgTtsVoice")?.value || "default").trim() || "default";
+        C.ttsApiTestState = { busy: true, ok: false, msg: "正在合成测试语音…" };
+        rerender();
+        try {
+          const r = await fetch("/api/cognita/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ kind: "tts", baseUrl, apiKey, model, voice }),
+          });
+          const ct = r.headers.get("content-type") || "";
+          if (r.ok && (ct.startsWith("audio/") || ct.includes("octet-stream"))) {
+            const blob = await r.blob();
+            const ms = r.headers.get("x-tts-latency-ms") || "";
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+            audio.onended = () => { try { URL.revokeObjectURL(url); } catch {} };
+            audio.play().catch(() => {});
+            const msg = `✓ 语音合成成功 (${Math.max(1, Math.round(blob.size / 1024))}KB${ms ? ` · ${ms}ms` : ""})，已自动试播`;
+            C.ttsApiTestState = { busy: false, ok: true, msg };
+            showToast(msg, "ok");
+          } else {
+            const j = await r.json().catch(() => ({}));
+            if (j.fallbackBrowser && typeof window !== "undefined" && "speechSynthesis" in window) {
+              window.speechSynthesis.cancel();
+              const u = new SpeechSynthesisUtterance("测试语音成功");
+              u.lang = "zh-CN";
+              window.speechSynthesis.speak(u);
+              const msg = "⚠ 本地 Breeze 8080 未启动，已自动使用浏览器中文语音兜底试播";
+              C.ttsApiTestState = { busy: false, ok: false, warn: true, msg };
+              showToast(msg, "ok");
+            } else {
+              const msg = `✕ ${j.error || `HTTP ${r.status}`}`;
+              C.ttsApiTestState = { busy: false, ok: false, msg };
+              showToast("语音 API 测试失败：" + (j.error || r.status), "err");
+            }
+          }
+        } catch (e) {
+          C.ttsApiTestState = { busy: false, ok: false, msg: `✕ ${e.message}` };
+          showToast("语音测试失败：" + e.message, "err");
+        }
+        rerender();
+      });
+
+      root.querySelector("#cgCustSaveBtn")?.addEventListener("click", async () => {
+        const customApi = collectCustomApiFromDom();
+        await saveSettingsPatch({ customApi }, "自定义外部 API 配置已保存");
+      });
+      root.querySelector("#cgCustTestBtn")?.addEventListener("click", async () => {
+        const baseUrl = (root.querySelector("#cgCustBaseUrl")?.value || "").trim();
+        const apiKey = (root.querySelector("#cgCustApiKey")?.value || "").trim();
+        if (!baseUrl) { showToast("请先填写自定义 Base URL", "err"); return; }
+        C.customApiTesting = true; C.customApiStatus = null; rerender();
+        try {
+          const r = await api("/api/cognita/api/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ baseUrl, apiKey }),
+          });
+          C.customApiStatus = r;
+          if (r.ok && Array.isArray(r.models)) C.customModelsFetched = r.models;
+          showToast(r.ok ? `连接成功，拉取到 ${r.models?.length || 0} 个模型` : (r.error || "连接失败"), r.ok ? "ok" : "err");
+        } catch (e) {
+          C.customApiStatus = { ok: false, error: e.message };
+          showToast("测试失败：" + e.message, "err");
+        } finally {
+          C.customApiTesting = false; rerender();
+        }
+      });
+
+      root.querySelector("#cgSaveTtsApiBtn")?.addEventListener("click", () => {
+        saveSettingsPatch({
+          tts: {
+            url: (root.querySelector("#cgTtsUrl")?.value || "").trim(),
+            apiKey: (root.querySelector("#cgTtsApiKey")?.value || "").trim(),
+            model: (root.querySelector("#cgTtsModel")?.value || "tts-1").trim() || "tts-1",
+            voice: (root.querySelector("#cgTtsVoice")?.value || "default").trim() || "default",
+          },
+        }, "语音合成 TTS API 配置已保存");
+      });
+
       root.querySelectorAll("[data-cg-rolekey]").forEach((sel) => {
         sel.onchange = () => saveSettingsPatch({ models: { [sel.dataset.cgRolekey]: { key: sel.value } } }, `${sel.dataset.cgRolekey} 密钥已保存`);
       });
       root.querySelectorAll("[data-cg-rolemod]").forEach((sel) => {
         sel.onchange = () => saveSettingsPatch({ models: { [sel.dataset.cgRolemod]: { model: sel.value } } }, `${sel.dataset.cgRolemod} 模型已保存：${sel.value || "跟随主对话"}`);
+      });
+      root.querySelector("#cgEmbedUrl")?.addEventListener("change", (e) => {
+        saveSettingsPatch({ models: { embed: { url: e.target.value.trim() || "http://127.0.0.1:11434/v1" } } }, "向量服务地址已保存");
+      });
+      root.querySelector("#cgEmbedKey")?.addEventListener("change", (e) => {
+        saveSettingsPatch({ models: { embed: { key: e.target.value.trim() } } }, "向量服务密钥已保存");
+      });
+      root.querySelector("#cgEmbedModel")?.addEventListener("change", (e) => {
+        saveSettingsPatch({ models: { embed: { model: e.target.value.trim() || "bge-m3" } } }, "向量模型名称已保存");
       });
       root.querySelector("#cgOwnerName")?.addEventListener("change", (e) => {
         saveSettingsPatch({ ownerName: e.target.value.trim() || "小柒" }, "档案本名已保存");
@@ -2845,9 +3484,6 @@
       root.querySelector("#cgAgentName")?.addEventListener("change", (e) => {
         saveSettingsPatch({ agentName: e.target.value.trim() || "小鲸鱼" }, "角色名称已保存");
       });
-      root.querySelector("#cgEmbedUrl")?.addEventListener("change", (e) => {
-        saveSettingsPatch({ models: { embed: { url: e.target.value.trim() || "http://127.0.0.1:11434/v1" } } }, "向量服务地址已保存");
-      });
       root.querySelector("#cgRecentRounds")?.addEventListener("change", (e) => {
         const v = Math.max(8, Math.min(50, Number(e.target.value || 24)));
         saveSettingsPatch({ budget: { recentRounds: v } }, `热上下文已设为近 ${v} 轮（${v * 2} 条完整对话）`);
@@ -2865,9 +3501,28 @@
         if (C.boot?.persona) C.boot.persona.text = text;
         showToast("小鲸鱼人格卡已保存（仅本地副本）", "ok");
       });
+      if (!C.backupsLoaded && !C.backupsBusy) loadBackupsList(true);
       root.querySelector("#cgBackupBtn")?.addEventListener("click", async () => {
         const r = await api("/api/cognita/backup", { method: "POST" });
         showToast(`备份完成：${r.file}`, "ok");
+        await loadBackupsList(true);
+      });
+      root.querySelector("#cgRefreshBackupsBtn")?.addEventListener("click", () => loadBackupsList(true));
+      root.querySelectorAll("[data-cg-restorebk]").forEach((btn) => {
+        btn.onclick = async () => {
+          const file = btn.dataset.cgRestorebk;
+          if (!confirm(`确定从备份快照「${file}」恢复结论层、未了结约定、见闻与情绪？\n（恢复前系统会自动先生成一份 pre-restore 安全快照留底）`)) return;
+          try {
+            const r = await api("/api/cognita/backup/restore", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ file, restoreSettings: false }),
+            });
+            await refreshBootstrap(false);
+            await loadBackupsList(true);
+            showToast(`已从 ${file} 恢复（安全留底：${r.preRestoreFile || "已保存"}）`, "ok");
+          } catch (e) { showToast("恢复失败：" + e.message, "err"); }
+        };
       });
       root.querySelector("#cgReimportBtn")?.addEventListener("click", async () => {
         if (!confirm("确认从外部记忆目录只读重新导入记忆与表情包？（绝不修改原目录）")) return;

@@ -117,10 +117,10 @@ export function createCognitaPhase2(ctx) {
     ensurePhase2Dirs();
     const existing = fs.readdirSync(activeSkillsDir).filter((f) => f.endsWith(".json"));
     if (!existing.length) {
-      // Optional one-time read-only copy from externalSrc if configured
+      // One-time read-only copy from F:\yy\Cognita\data\skills\active if available
       try {
-        const extDir = externalSrc ? path.join(externalSrc, "data", "skills", "active") : "";
-        if (extDir && fs.existsSync(extDir)) {
+        const extDir = path.join(externalSrc, "data", "skills", "active");
+        if (fs.existsSync(extDir)) {
           for (const f of fs.readdirSync(extDir).filter((x) => x.endsWith(".json"))) {
             fs.copyFileSync(path.join(extDir, f), path.join(activeSkillsDir, f));
           }
@@ -760,9 +760,20 @@ export function createCognitaPhase2(ctx) {
     queues: new Map(), // session -> Promise chain (FIFO)
     burstTimers: new Map(),
     burstBuffers: new Map(),
+    burstImages: new Map(),
+    msgCache: new Map(), // message_id -> { author, text }
     lastReplyBySession: new Map(),
     activeJobs: 0,
   };
+
+  function cacheQqMsg(msgId, author, text) {
+    if (!msgId || !text) return;
+    bridge.msgCache.set(String(msgId), { author: String(author || "对方"), text: String(text).slice(0, 120) });
+    if (bridge.msgCache.size > 300) {
+      const oldest = bridge.msgCache.keys().next().value;
+      if (oldest !== undefined) bridge.msgCache.delete(oldest);
+    }
+  }
 
   function bLog(msg) {
     const line = `[${new Date().toLocaleTimeString("zh-CN", { hour12: false })}] ${msg}`;
@@ -847,19 +858,77 @@ export function createCognitaPhase2(ctx) {
   }
   const bridgeSendImage = bridgeSendSticker;
 
-  function dispatchBridgeReply(session, type, targetId, rawMsg, author) {
+  function bridgeSendVoice(type, targetId, audioBuf) {
+    if (!bridge.ws || bridge.ws.readyState !== 1 || !audioBuf || !audioBuf.length) return false;
+    try {
+      const seg = { type: "record", data: { file: `base64://${audioBuf.toString("base64")}` } };
+      const params = type === "group"
+        ? { message_type: "group", group_id: Number(targetId), message: [seg] }
+        : { message_type: "private", user_id: Number(targetId), message: [seg] };
+      bridge.ws.send(JSON.stringify({ action: "send_msg", params, echo: `cg_tts_${Date.now()}` }));
+      bridge.sent++;
+      return true;
+    } catch { return false; }
+  }
+
+  function parseIdList(v) {
+    return String(v || "").split(/[\s,，;；]+/).map((x) => x.trim()).filter(Boolean);
+  }
+
+  function dispatchBridgeReply(session, type, targetId, rawMsg, author, images = []) {
     enqueueSession(session, async () => {
       try {
-        const res = await runBrainTurn({ session, text: rawMsg, author, channel: "qq" });
+        const res = await runBrainTurn({ session, text: rawMsg, author, channel: "qq", images });
         const chunks = res.chunks?.length ? res.chunks : [res.reply];
-        for (let i = 0; i < chunks.length; i++) {
-          const ch = chunks[i];
-          bridgeSend(type, targetId, ch);
-          if (i < chunks.length - 1) {
-            const delayMs = Math.min(2200, Math.max(700, ch.length * 55 + 450));
-            await new Promise((r) => setTimeout(r, delayMs));
+        const stNow = readSettings();
+        const qqCfg = stNow.qq || {};
+        const replyFormat = qqCfg.replyFormat || (stNow.tts?.enabled && stNow.tts?.sendQqVoice ? "both" : "text");
+
+        const sendTextChunks = async () => {
+          for (let i = 0; i < chunks.length; i++) {
+            const ch = chunks[i];
+            bridgeSend(type, targetId, ch);
+            if (i < chunks.length - 1) {
+              const delayMs = Math.min(2200, Math.max(700, ch.length * 55 + 450));
+              await new Promise((r) => setTimeout(r, delayMs));
+            }
           }
+        };
+
+        let modeLabel = `${chunks.length} 段文字`;
+        if (replyFormat === "voice" && res.reply) {
+          let voiceSent = false;
+          try {
+            const ttsRes = await speakTts(res.reply, stNow.tts?.voice || "");
+            if (ttsRes?.ok && ttsRes.buffer?.length && bridgeSendVoice(type, targetId, ttsRes.buffer)) {
+              voiceSent = true;
+              modeLabel = `纯语音 (${Math.round(ttsRes.buffer.length / 1024)}KB)`;
+              bLog(`已发送 QQ 纯语音回复 (${Math.round(ttsRes.buffer.length / 1024)}KB)`);
+            } else {
+              bLog(`语音合成不可用（${ttsRes?.error || "引擎未就绪"}），自动降级为文字回复`);
+            }
+          } catch (e) {
+            bLog(`语音合成异常（${e.message}），自动降级为文字回复`);
+          }
+          if (!voiceSent) await sendTextChunks();
+        } else if (replyFormat === "both") {
+          await sendTextChunks();
+          if (res.reply) {
+            try {
+              const ttsRes = await speakTts(res.reply, stNow.tts?.voice || "");
+              if (ttsRes?.ok && ttsRes.buffer?.length) {
+                await new Promise((r) => setTimeout(r, 500));
+                if (bridgeSendVoice(type, targetId, ttsRes.buffer)) {
+                  modeLabel = `${chunks.length} 段文字+语音`;
+                  bLog(`已附带发送 QQ 语音条 (${Math.round(ttsRes.buffer.length / 1024)}KB)`);
+                }
+              }
+            } catch {}
+          }
+        } else {
+          await sendTextChunks();
         }
+
         if (res.sticker && pickStickerFile) {
           const fp = pickStickerFile(res.sticker.mood, res.sticker.file);
           if (fp) {
@@ -869,7 +938,7 @@ export function createCognitaPhase2(ctx) {
             }
           }
         }
-        bLog(`已回复 ${session} (${chunks.length} 段, ${res.genSec}s)`);
+        bLog(`已回复 ${session} (${modeLabel}${res.visionDesc ? "·识图" : ""}, ${res.genSec}s)`);
       } catch (e) {
         bLog(`回复失败：${e.message}`);
       }
@@ -891,15 +960,34 @@ export function createCognitaPhase2(ctx) {
     const fullSettings = readSettings();
     const qq = fullSettings.qq || {};
     const pro = fullSettings.proactive || {};
+    const ownerQQ = String(qq.ownerQQ || "").trim();
+    const privateMode = qq.privateMode || (qq.replyPrivate === false ? "off" : (qq.ownerOnly ? "owner_only" : "all"));
+    const groupMode = qq.groupMode || (qq.groupAtOnly === false ? "all" : "at_only");
+    const groupReplyProb = Math.max(0, Math.min(100, Number(qq.groupReplyProb ?? 25)));
+    const groupAtAlwaysReply = qq.groupAtAlwaysReply !== false;
+    const fWl = parseIdList(qq.friendWhitelist ?? qq.whitelist);
+    const fBl = parseIdList(qq.friendBlacklist ?? qq.blacklist);
+    const gWl = parseIdList(qq.groupWhitelist);
+    const gBl = parseIdList(qq.groupBlacklist);
+
+    const isInQuietHours = () => {
+      if (!qq.quietMuteReply) return false;
+      const h = new Date().getHours();
+      const qs = Number(pro.quietStartHour ?? 1), qe = Number(pro.quietEndHour ?? 8);
+      return qs <= qe ? (h >= qs && h < qe) : (h >= qs || h < qe);
+    };
 
     // Support private poke notice ("戳一戳")
     if (ev.post_type === "notice" && ev.sub_type === "poke") {
       const selfId = String(ev.self_id || bridge.selfId || "");
       if (ev.self_id) bridge.selfId = selfId;
       if (String(ev.target_id) !== selfId || String(ev.user_id) === selfId || ev.group_id) return;
-      if (!qq.autoReply || qq.replyPrivate === false) return;
+      if (!qq.autoReply || privateMode === "off" || isInQuietHours()) return;
       const uid = String(ev.user_id || "");
-      if (qq.ownerOnly && uid !== String(qq.ownerQQ || "")) return;
+      if (privateMode === "owner_only" && uid !== ownerQQ) return;
+      if (uid !== ownerQQ && fBl.includes(uid)) return;
+      if (privateMode === "whitelist_only" && uid !== ownerQQ && !fWl.includes(uid)) return;
+      if (privateMode === "all" && fWl.length && uid !== ownerQQ && !fWl.includes(uid)) return;
       const key = `poke|${ev.time || Date.now()}|${uid}`;
       if (bridge.seen.includes(key)) return;
       bridge.seen.push(key);
@@ -925,25 +1013,23 @@ export function createCognitaPhase2(ctx) {
     const type = ev.message_type === "group" ? "group" : "private";
     const uid = String(ev.user_id || "");
     const gid = type === "group" ? String(ev.group_id || "") : "";
-    const targetId = type === "group" ? gid : uid;
-    const groupMode = qq.groupMode || (qq.groupAtOnly === false ? "all" : "at_only");
 
-    if (type === "group" && groupMode === "off") { bLog(`群聊不回复策略拦截：群 ${gid}`); return; }
-    if (type === "private" && qq.replyPrivate === false) { bLog(`私聊自动回复已关闭，跳过：${uid}`); return; }
-    if (qq.ownerOnly && uid !== String(qq.ownerQQ || "")) { bLog(`仅回复主人模式拦截：${uid}`); return; }
-
-    if (qq.quietMuteReply) {
-      const h = new Date().getHours();
-      const qs = Number(pro.quietStartHour ?? 1), qe = Number(pro.quietEndHour ?? 8);
-      const inQuiet = qs <= qe ? (h >= qs && h < qe) : (h >= qs || h < qe);
-      if (inQuiet) { bLog(`静默时段 (${qs}:00-${qe}:00) 免打扰，跳过回复`); return; }
+    if (type === "private") {
+      if (privateMode === "off") { bLog(`私聊自动回复已关闭，跳过：${uid}`); return; }
+      if (privateMode === "owner_only" && uid !== ownerQQ) { bLog(`仅回复主人模式拦截：${uid}`); return; }
+      if (uid !== ownerQQ && fBl.includes(uid)) { bLog(`好友黑名单拦截：${uid}`); return; }
+      if (privateMode === "whitelist_only" && uid !== ownerQQ && !fWl.includes(uid)) { bLog(`私聊仅好友白名单模式拦截：${uid}`); return; }
+      if (privateMode === "all" && fWl.length && uid !== ownerQQ && !fWl.includes(uid)) { bLog(`不在好友白名单，跳过：${uid}`); return; }
+    } else {
+      if (groupMode === "off") { bLog(`群聊不回复策略拦截：群 ${gid}`); return; }
+      if (gBl.includes(gid)) { bLog(`群聊黑名单拦截：群 ${gid}`); return; }
+      if (fBl.includes(uid)) { bLog(`发言人在好友黑名单，群 ${gid} 跳过 ${uid}`); return; }
+      if (gWl.length && !gWl.includes(gid)) { bLog(`不在群聊白名单，跳过群 ${gid}`); return; }
     }
 
-    const wl = String(qq.whitelist || "").split(/[\s,，]+/).filter(Boolean);
-    const bl = String(qq.blacklist || "").split(/[\s,，]+/).filter(Boolean);
-    if (bl.includes(uid) || (gid && bl.includes(gid))) { bLog(`黑名单拦截：${targetId}`); return; }
-    if (wl.length && !wl.includes(uid) && (!gid || !wl.includes(gid)) && uid !== String(qq.ownerQQ || "")) {
-      bLog(`不在白名单，跳过：${targetId}`);
+    if (isInQuietHours()) {
+      const qs = Number(pro.quietStartHour ?? 1), qe = Number(pro.quietEndHour ?? 8);
+      bLog(`静默时段 (${qs}:00-${qe}:00) 免打扰，跳过回复`);
       return;
     }
 
@@ -951,22 +1037,35 @@ export function createCognitaPhase2(ctx) {
       ? ev.message.filter((x) => x.type === "text").map((x) => x.data?.text || "").join("").trim()
       : String(ev.raw_message || "").replace(/\[CQ:[^\]]+\]/g, "").trim();
 
-    // Extract QQ native faces + sticker/image hints so media-only messages are NEVER silently dropped!
+    // Extract QQ native faces, reply quotes, voice notes, stickers, and real photos for Vision!
     const mediaHints = [];
+    const mediaImages = [];
+    let replyPrefix = "";
     if (Array.isArray(ev.message)) {
       for (const seg of ev.message) {
         if (!seg || typeof seg !== "object") continue;
-        if (seg.type === "face" && seg.data) {
+        if (seg.type === "reply" && seg.data?.id) {
+          const ref = bridge.msgCache.get(String(seg.data.id));
+          replyPrefix = ref
+            ? `[引用 ${ref.author} 之前说的话：「${ref.text.slice(0, 80)}」]`
+            : "[引用了一条较早的消息]";
+        } else if (seg.type === "record") {
+          mediaHints.push("[发来一条语音消息]");
+        } else if (seg.type === "face" && seg.data) {
           const nm = QQ_FACES[Number(seg.data.id)] || "";
           mediaHints.push(nm ? `[QQ表情:${nm}]` : "[QQ表情]");
         } else if (seg.type === "mface" || (seg.type === "image" && (Number(seg.data?.sub_type ?? seg.data?.subType ?? 0) === 1 || /表情/.test(String(seg.data?.summary || ""))))) {
           mediaHints.push(seg.data?.summary ? `[表情包:${String(seg.data.summary).replace(/^\[|\]$/g, "")}]` : "[发了一个表情包]");
         } else if (seg.type === "image") {
           mediaHints.push("[发了一张图片]");
+          if (/^https?:\/\//i.test(String(seg.data?.url || "")) && mediaImages.length < 2) {
+            mediaImages.push({ url: String(seg.data.url), mime: "image/jpeg" });
+          }
         }
       }
     }
-    const rawMsg = [textPart, ...mediaHints.slice(0, 3)].filter(Boolean).join(" ").trim();
+    const rawMsg = [replyPrefix, textPart, ...mediaHints.slice(0, 3)].filter(Boolean).join(" ").trim();
+    if (ev.message_id && rawMsg) cacheQqMsg(ev.message_id, ev.sender?.nickname || uid, rawMsg);
 
     // Auto-collect incoming QQ image/sticker attachments into data/cognita/stickers/
     if (fullSettings.autoCollectStickers !== false && saveAutoSticker && Array.isArray(ev.message)) {
@@ -982,18 +1081,29 @@ export function createCognitaPhase2(ctx) {
       }
     }
 
-    if (type === "group" && groupMode === "at_only") {
-      const atSelf = Array.isArray(ev.message)
-        ? ev.message.some((x) => x.type === "at" && String(x.data?.qq) === bridge.selfId)
-        : String(ev.raw_message || "").includes(`[CQ:at,qq=${bridge.selfId}]`);
-      if (!atSelf) return;
-    }
     if (!rawMsg) return;
 
     const ignoreKws = String(qq.ignoreKeywords || "").split(/[\s,，]+/).filter(Boolean);
     if (ignoreKws.length && ignoreKws.some((kw) => rawMsg.includes(kw))) {
       bLog(`命中忽略关键词，跳过：${rawMsg.slice(0, 24)}`);
       return;
+    }
+
+    if (type === "group") {
+      const agentName = String(fullSettings.agentName || "小鲸鱼").trim();
+      const mentionedAt = Array.isArray(ev.message)
+        ? ev.message.some((x) => x.type === "at" && String(x.data?.qq) === bridge.selfId)
+        : String(ev.raw_message || "").includes(`[CQ:at,qq=${bridge.selfId}]`);
+      const calledName = agentName.length >= 2 && textPart.includes(agentName);
+      const atSelf = mentionedAt || calledName;
+      if (groupMode === "at_only" && !atSelf) return;
+      if (groupMode === "prob") {
+        if (!(atSelf && groupAtAlwaysReply)) {
+          const roll = Math.random() * 100;
+          if (roll >= groupReplyProb) return;
+          bLog(`群 ${gid} 命中随机回复概率 (${groupReplyProb}%)`);
+        }
+      }
     }
 
     const session = type === "group" ? `group:${gid}` : `private:${uid}`;
@@ -1006,12 +1116,18 @@ export function createCognitaPhase2(ctx) {
       const prevBuf = bridge.burstBuffers.get(session) || [];
       prevBuf.push(rawMsg);
       bridge.burstBuffers.set(session, prevBuf);
+      if (mediaImages.length) {
+        const prevImgs = bridge.burstImages.get(session) || [];
+        bridge.burstImages.set(session, [...prevImgs, ...mediaImages].slice(0, 2));
+      }
       clearTimeout(bridge.burstTimers.get(session));
       const tmr = setTimeout(() => {
         bridge.burstTimers.delete(session);
         const merged = (bridge.burstBuffers.get(session) || []).join("\n");
+        const imgs = bridge.burstImages.get(session) || [];
         bridge.burstBuffers.delete(session);
-        if (merged) dispatchBridgeReply(session, type, targetId, merged, authorName);
+        bridge.burstImages.delete(session);
+        if (merged || imgs.length) dispatchBridgeReply(session, type, targetId, merged, authorName, imgs);
       }, 1200);
       tmr.unref?.();
       bridge.burstTimers.set(session, tmr);
@@ -1025,7 +1141,7 @@ export function createCognitaPhase2(ctx) {
     }
     bridge.lastReplyBySession.set(session, Date.now());
     bLog(`收到 ${session}：${rawMsg.slice(0, 40)}`);
-    dispatchBridgeReply(session, type, targetId, rawMsg, authorName);
+    dispatchBridgeReply(session, type, targetId, rawMsg, authorName, mediaImages);
   }
 
   function bridgeStart() {
@@ -1259,8 +1375,31 @@ export function createCognitaPhase2(ctx) {
   async function speakTts(text, voice = "") {
     const clean = String(text || "").trim().slice(0, 400);
     if (!clean) return { ok: false, error: "合成文本不能为空" };
+    const st = readSettings();
+    const customUrl = String(st.tts?.url || "").trim().replace(/\/+$/, "");
+    if (customUrl && /^https?:\/\//i.test(customUrl)) {
+      try {
+        const headers = { "Content-Type": "application/json" };
+        if (st.tts?.apiKey) headers.Authorization = `Bearer ${String(st.tts.apiKey).trim()}`;
+        const endpoint = customUrl.endsWith("/audio/speech") ? customUrl : `${customUrl}/audio/speech`;
+        const r = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({ model: st.tts?.model || "tts-1", input: clean, voice: voice || st.tts?.voice || "alloy", response_format: "mp3" }),
+        });
+        if (r.ok) {
+          const ct = r.headers.get("content-type") || "audio/mpeg";
+          const buf = Buffer.from(await r.arrayBuffer());
+          if (buf.length > 64) return { ok: true, contentType: ct, buffer: buf };
+        }
+      } catch {}
+    }
+
     const ttsOn = await tcpOpen("127.0.0.1", 8080, 600);
-    if (!ttsOn) return { ok: false, error: "Breeze TTS 2 (端口 8080) 未运行，请先在「📡 桥接与语音」点击启动" };
+    if (!ttsOn) {
+      return { ok: false, fallbackBrowser: true, error: "Breeze TTS 2 (端口 8080) 未运行，网页端已自动回退浏览器系统语音朗读" };
+    }
 
     const attempts = [
       { url: "http://127.0.0.1:8080/v1/audio/speech", body: { model: "breeze-tts-2", input: clean, voice: voice || "default", response_format: "wav" } },
@@ -1282,7 +1421,7 @@ export function createCognitaPhase2(ctx) {
         }
       } catch {}
     }
-    return { ok: false, error: "Breeze TTS 2 在线但未返回有效音频，请检查声线模型是否加载完成" };
+    return { ok: false, fallbackBrowser: true, error: "Breeze TTS 2 在线但未返回有效音频，网页端已回退浏览器语音" };
   }
 
   /* ========================================================================

@@ -125,12 +125,16 @@
       const ch = (chr.channels || []).find((c) => c.id === assignedId);
       if (ch && ch.url && ch.model) return ch;
     }
+    const conn = app().getActiveConnection?.(taskType) || {};
     return {
       id: "__main__",
       name: "跟随酒馆主 API",
-      url: "http://127.0.0.1:8787/v1",
-      key: S.state?.connection?.apiKey || "",
-      model: app().getActiveModel?.() || "",
+      url: conn.url || "http://127.0.0.1:8787/v1",
+      key: conn.apiKey || S.state?.connection?.apiKey || "",
+      model: conn.model || app().getActiveModel?.() || "",
+      provider: conn.provider || "",
+      protocol: conn.protocol || "openai",
+      customHeaders: conn.customHeaders || "",
       temperature: 0.25,
       maxTokens: 2048,
       timeoutSec: 120,
@@ -153,7 +157,14 @@
     const r = await fetch("/api/tavern/llm/proxy", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: ch.url || "http://127.0.0.1:8787/v1", key: ch.key || "", payload }),
+      body: JSON.stringify({
+        url: ch.url || "http://127.0.0.1:8787/v1",
+        key: ch.key || "",
+        provider: ch.provider || "",
+        protocol: ch.protocol || "",
+        customHeaders: ch.customHeaders || "",
+        payload,
+      }),
     });
     if (!r.ok) {
       const txt = await r.text();
@@ -540,8 +551,8 @@
             <button class="arc-tab-btn ${M.tab === "timeline" ? "is-active" : ""}" data-tm-tab="timeline">◈ 时间轴与卷宗 (${mem.summaries.length})</button>
             <button class="arc-tab-btn ${M.tab === "bonds" ? "is-active" : ""}" data-tm-tab="bonds">✦ 人物与羁绊 (${mem.npcs.length})</button>
             <button class="arc-tab-btn ${M.tab === "ledger" ? "is-active" : ""}" data-tm-tab="ledger">❖ 世界账簿 (${ledgerTotal})</button>
-            <button class="arc-tab-btn ${M.tab === "vector" ? "is-active" : ""}" data-tm-tab="vector">⚡ 向量检索引擎</button>
-            <button class="arc-tab-btn ${M.tab === "routing" ? "is-active" : ""}" data-tm-tab="routing">⚙ 模型路由与规则</button>
+            <button class="arc-tab-btn ${M.tab === "vector" ? "is-active" : ""}" data-tm-tab="vector">⚡ 向量检索与试验</button>
+            <button class="arc-tab-btn ${M.tab === "routing" ? "is-active" : ""}" data-tm-tab="routing">⚙ 归档规则与提示词</button>
           </div>
         </div>
 
@@ -751,98 +762,38 @@
     `;
   }
 
-  /* ---- Pillar 4: 向量检索引擎 ---- */
+  /* ---- Pillar 4: 向量检索与召回试验 ---- */
   function renderVectorTab(S, mem, chr, injPreviewText) {
     const vec = chr.vector || {};
     const emb = vec.embedding || {};
-    const rrk = vec.rerank || {};
-    const qw = vec.queryRewrite || {};
     const rc = vec.recall || {};
-    const vs = M.vecStatus || { running: false, host: "http://127.0.0.1:11434", models: [], activeFolder: vec.activeRuntimeFolder || "surfcore", folders: vec.runtimeFolders || [] };
-    const folders = vs.folders || vec.runtimeFolders || [];
-    const activeFolderObj = folders.find((f) => f.id === vs.activeFolder) || folders[0];
+    const vs = M.vecStatus || { running: false, host: "http://127.0.0.1:11434", models: [] };
 
     return `
       <div style="display:grid;gap:10px;max-height:68vh;overflow-y:auto;padding-right:4px">
-        <div class="tv-vec-launcher">
-          <img src="/static/vector-engine-icon.svg" class="tv-vec-icon" alt="向量引擎" />
-          <div style="flex:1;min-width:0">
-            <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:6px">
-              <div class="tv-bar-wrap">
-                <strong style="font-size:14.5px">⚡ 本地向量引擎启动器 (bge-m3)</strong>
-                <span class="tv-tag" style="color:${vs.running ? "#4ade80" : "#94a3b8"};border-color:${vs.running ? "rgba(34,197,94,0.45)" : "rgba(148,163,184,0.3)"}">
-                  <span class="tv-vec-dot ${vs.running ? "is-on" : "is-off"}"></span>${vs.running ? `运行中 · ${vs.host}` : "未启动"}
-                </span>
-                ${vs.running && vs.models?.length ? `<span class="tv-tag" style="color:#38bdf8">已加载: ${esc(vs.models.join(", "))}</span>` : ""}
-              </div>
-              <div class="tv-bar-wrap">
-                <button class="btn pri" id="tmVecStart" ${M.vecBusy || vs.running ? "disabled" : ""}>${M.vecBusy ? "处理中…" : "▶ 启动引擎"}</button>
-                <button class="btn" id="tmVecStop" style="color:#fda4af" ${M.vecBusy || !vs.running ? "disabled" : ""}>⏹ 关闭引擎</button>
-                <button class="btn" id="tmVecRefresh">🔄 刷新</button>
-              </div>
-            </div>
+        <div class="card" style="margin-bottom:0;display:grid;gap:10px">
+          <div class="tv-bar-wrap" style="justify-content:space-between">
             <div class="tv-bar-wrap" style="gap:8px">
-              <span class="muted" style="font-size:12px">模型目录：</span>
-              <select id="tmVecFolderSel" class="tv-input" style="max-width:360px">
-                ${folders.map((f) => `<option value="${esc(f.id)}" ${f.id === vs.activeFolder ? "selected" : ""}>${esc(f.name)}${f.exists === false ? " [路径不存在]" : ""}</option>`).join("")}
-              </select>
-              <button class="btn" id="tmVecAddFolderToggle">➕ 添加目录</button>
-              ${activeFolderObj && !activeFolderObj.builtin ? `<button class="btn" id="tmVecDelFolder" style="color:#fda4af">移除</button>` : ""}
-            </div>
-            ${M.showAddFolder ? `
-              <div class="tv-bar-wrap" style="margin-top:8px;padding:8px;background:rgba(5,10,24,0.75);border-radius:6px">
-                <input id="tmNewDirName" class="tv-input" style="width:150px" placeholder="目录名称" />
-                <input id="tmNewDirPath" class="tv-input" style="flex:1;min-width:220px" placeholder="本地完整文件夹路径（含 ollama.exe）" />
-                <input id="tmNewDirModel" class="tv-input" style="width:110px" value="bge-m3" placeholder="模型名" />
-                <button class="btn pri" id="tmNewDirConfirm">确认</button>
-                <button class="btn" id="tmNewDirCancel">取消</button>
-              </div>` : ""}
-          </div>
-        </div>
-
-        <div class="card" style="margin-bottom:0">
-          <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:10px">
-            <label class="tv-chk" style="font-size:13.5px;font-weight:700">
-              <input type="checkbox" id="tmVecEnabled" ${vec.enabled ? "checked" : ""} />
-              ⚡ 启用星忆向量召回管线（Embedding → Rerank）
-            </label>
-            <div class="tv-bar-wrap">
+              <strong style="font-size:14px">⚡ 向量引擎与 API 状态</strong>
+              <span class="tv-tag" style="color:${vs.running ? "#4ade80" : "#fbbf24"};border-color:${vs.running ? "rgba(34,197,94,0.45)" : "rgba(251,191,36,0.35)"}">
+                <span class="tv-vec-dot ${vs.running ? "is-on" : "is-off"}"></span>${vs.running ? `本地引擎运行中 · ${vs.host}` : "本地引擎未启动"}
+              </span>
+              <span class="tv-tag">召回管线：${vec.enabled ? "已开启" : "已关闭"}</span>
+              <span class="tv-tag">模型：${esc(emb.model || "bge-m3")}</span>
               <span class="tv-tag">已索引 ${mem.vectors.length} 条</span>
-              <button class="btn" id="tmVecUseLocal">填入本地 Ollama</button>
-              <button class="btn pri" id="tmVecRebuild" ${M.busy ? "disabled" : ""}>🔄 重建索引</button>
-              <button class="btn pri" id="tmVecSave">💾 保存配置</button>
+            </div>
+            <div class="tv-bar-wrap" style="gap:6px">
+              <button type="button" class="btn sm pri" id="tmVecRebuild" ${M.busy ? "disabled" : ""}>🔄 重建索引</button>
+              <button type="button" class="btn sm" data-tv-go-settings="engines">🚀 去酒馆设置启动引擎 →</button>
+              <button type="button" class="btn sm" data-tv-go-settings="api">⚙ 修改向量 API →</button>
             </div>
           </div>
-          <div class="tv-grid-3">
-            <div class="tv-ledger-item" style="display:grid;gap:6px">
-              <strong>1. Embedding 端点</strong>
-              <input id="tmEmbUrl" class="tv-input" value="${esc(emb.url || "http://127.0.0.1:11434/v1")}" placeholder="http://127.0.0.1:11434/v1" />
-              <input id="tmEmbKey" class="tv-input" type="password" value="${esc(emb.key || "ollama")}" placeholder="ollama" />
-              <input id="tmEmbModel" class="tv-input" value="${esc(emb.model || "bge-m3")}" placeholder="bge-m3" />
-              <button class="btn" id="tmTestEmb">🧪 测试 Embedding</button>
-            </div>
-            <div class="tv-ledger-item" style="display:grid;gap:6px">
-              <strong>2. Rerank 精排（留空自动降级）</strong>
-              <input id="tmRrkUrl" class="tv-input" value="${esc(rrk.url || "")}" placeholder="可选精排 URL" />
-              <input id="tmRrkKey" class="tv-input" type="password" value="${esc(rrk.key || "")}" placeholder="留空复用" />
-              <input id="tmRrkModel" class="tv-input" value="${esc(rrk.model || "")}" placeholder="精排模型（可选）" />
-              <button class="btn" id="tmTestRrk">🧪 测试 Rerank</button>
-            </div>
-            <div class="tv-ledger-item" style="display:grid;gap:6px">
-              <strong>3. 检索词重写（走本机中转站）</strong>
-              <select id="tmQwKey" class="tv-input">
-                <option value="">（无密钥 / 默认）</option>
-                ${M.localKeys.map((k) => `<option value="${esc(k.key)}" ${qw.key === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
-              </select>
-              <select id="tmQwModel" class="tv-input">
-                <option value="">（跟随酒馆主模型）</option>
-                ${getRelayModels(qw.model).map((m) => `<option value="${esc(m)}" ${qw.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-              </select>
-              <input id="tmQwMax" type="number" class="tv-input" value="${esc(vec.queryRewriteMaxTokens ?? 8192)}" title="最大输出 Token" />
-              <input id="tmQwUrl" type="hidden" value="${esc(qw.url || "http://127.0.0.1:8787/v1")}" />
-            </div>
+
+          <div class="tv-bar-wrap" style="justify-content:space-between;padding-top:8px;border-top:1px solid rgba(56,189,248,0.18)">
+            <strong style="font-size:13px">🎛 召回深度与阈值参数</strong>
+            <button type="button" class="btn sm pri" id="tmVecSave">💾 保存召回参数</button>
           </div>
-          <div class="tv-grid-4" style="margin-top:10px">
+          <div class="tv-grid-4">
             <label class="tv-field"><span>注入深度 @D</span><input id="tmRcDepth" type="number" class="tv-input" value="${esc(rc.injectionDepth ?? 2)}" min="0" max="20" /></label>
             <label class="tv-field"><span>精排候选数</span><input id="tmRcCand" type="number" class="tv-input" value="${esc(rc.rerankCandidates ?? 20)}" min="5" max="100" /></label>
             <label class="tv-field"><span>相似度阈值</span><input id="tmRcEmbTh" type="number" step="0.02" class="tv-input" value="${esc(rc.embeddingThreshold ?? 0.72)}" min="0" max="1" /></label>
@@ -878,103 +829,25 @@
     `;
   }
 
-  /* ---- Pillar 5: 模型路由与规则 (Unified API Routing + Window + Original Prompts) ---- */
+  /* ---- Pillar 5: 归档规则与提示词 ---- */
   function renderRoutingAndRulesTab(S, chr) {
     const channels = chr.channels || [];
-    const asgn = chr.assignments || {};
     const inj = chr.injection || {};
     const pr = chr.prompts || {};
-    const models = getRelayModels();
+    const sumCh = resolveChannel(S, "summary");
+    const resumCh = resolveChannel(S, "resummary");
 
     return `
       <div style="display:grid;gap:10px;max-height:68vh;overflow-y:auto;padding-right:4px">
-        <!-- A. Task Routing -->
-        <div class="card" style="margin-bottom:0">
-          <div class="tv-bar-wrap" style="justify-content:space-between;margin-bottom:10px">
-            <strong>🔑 档案任务模型路由（支持直接切换本机密钥/模型或副渠道）</strong>
-            <button class="btn pri" id="tmSaveAsgn">💾 保存路由指派</button>
-          </div>
-          <div class="tv-grid-2">
-            <div class="tv-ledger-item" style="display:grid;gap:8px">
-              <label class="tv-field"><span>1. 片段归档任务 (summary)</span>
-                <select id="tmAsgnSummary" class="tv-input">
-                  <option value="" ${!asgn.summary ? "selected" : ""}>跟随酒馆主模型（${esc(app().getActiveModel?.() || "未选")}）</option>
-                  <option value="__relay__" ${asgn.summary === "__relay__" ? "selected" : ""}>⚡ 指定本机中转站密钥与模型</option>
-                  ${channels.map((c) => `<option value="${esc(c.id)}" ${asgn.summary === c.id ? "selected" : ""}>副渠道：${esc(c.name)} (${esc(c.model || "未选")})</option>`).join("")}
-                </select>
-              </label>
-              ${asgn.summary === "__relay__" ? `
-                <div class="tv-grid-2">
-                  <select id="tmSumRelayKey" class="tv-input">
-                    <option value="">（无密钥 / 默认）</option>
-                    ${M.localKeys.map((k) => `<option value="${esc(k.key)}" ${asgn.summaryKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
-                  </select>
-                  <select id="tmSumRelayModel" class="tv-input">
-                    <option value="">选择模型…</option>
-                    ${getRelayModels(asgn.summaryModel).map((m) => `<option value="${esc(m)}" ${asgn.summaryModel === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-                  </select>
-                </div>` : ""}
-            </div>
-
-            <div class="tv-ledger-item" style="display:grid;gap:8px">
-              <label class="tv-field"><span>2. 卷宗压缩任务 (resummary)</span>
-                <select id="tmAsgnResum" class="tv-input">
-                  <option value="" ${!asgn.resummary ? "selected" : ""}>跟随酒馆主模型（${esc(app().getActiveModel?.() || "未选")}）</option>
-                  <option value="__relay__" ${asgn.resummary === "__relay__" ? "selected" : ""}>⚡ 指定本机中转站密钥与模型</option>
-                  ${channels.map((c) => `<option value="${esc(c.id)}" ${asgn.resummary === c.id ? "selected" : ""}>副渠道：${esc(c.name)} (${esc(c.model || "未选")})</option>`).join("")}
-                </select>
-              </label>
-              ${asgn.resummary === "__relay__" ? `
-                <div class="tv-grid-2">
-                  <select id="tmResumRelayKey" class="tv-input">
-                    <option value="">（无密钥 / 默认）</option>
-                    ${M.localKeys.map((k) => `<option value="${esc(k.key)}" ${asgn.resummaryKey === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
-                  </select>
-                  <select id="tmResumRelayModel" class="tv-input">
-                    <option value="">选择模型…</option>
-                    ${getRelayModels(asgn.resummaryModel).map((m) => `<option value="${esc(m)}" ${asgn.resummaryModel === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-                  </select>
-                </div>` : ""}
+        <!-- A. Routing Summary (Managed centrally in Tavern Settings) -->
+        <div class="card" style="margin-bottom:0;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="display:grid;gap:4px">
+            <strong>🔑 档案任务模型路由（已统一收口至「酒馆设置 → API 与模型中枢」）</strong>
+            <div class="muted" style="font-size:12px">
+              片段归档：<code>${esc(sumCh.model || "跟随主对话")}</code> · 卷宗压缩：<code>${esc(resumCh.model || "跟随主对话")}</code> · 独立副渠道：${channels.length} 个
             </div>
           </div>
-
-          <div class="tv-bar-wrap" style="justify-content:space-between;margin:10px 0 8px;padding-top:8px;border-top:1px dashed rgba(56,189,248,0.22)">
-            <span class="muted" style="font-size:12px">独立副 API 渠道 (${channels.length})</span>
-            <div class="tv-bar-wrap">
-              <button class="btn sm pri" id="tmAddLocalCh">⚡ 快捷新建本机渠道</button>
-              <button class="btn sm" id="tmAddCustomCh">+ 自定义外部渠道</button>
-            </div>
-          </div>
-          <div style="display:grid;gap:8px">
-            ${channels.map((ch) => `
-              <div class="tv-ledger-item" style="display:grid;gap:6px">
-                <div class="tv-bar-wrap" style="justify-content:space-between">
-                  <input class="tv-input" style="width:170px;font-weight:700" data-ch-f="name" data-id="${esc(ch.id)}" value="${esc(ch.name)}" placeholder="渠道名" />
-                  <div class="tv-bar-wrap">
-                    <button class="btn sm" data-ch-test="${esc(ch.id)}">🧪 测试</button>
-                    <button class="btn sm pri" data-ch-save="${esc(ch.id)}">保存</button>
-                    <button class="btn sm" style="color:#fda4af" data-ch-del="${esc(ch.id)}">删</button>
-                  </div>
-                </div>
-                <div class="tv-grid-3">
-                  <input class="tv-input" data-ch-f="url" data-id="${esc(ch.id)}" value="${esc(ch.url || "http://127.0.0.1:8787/v1")}" placeholder="Base URL" />
-                  <div style="display:flex;gap:4px">
-                    <select class="tv-input" style="width:125px" data-ch-pickkey="${esc(ch.id)}">
-                      <option value="">本机密钥…</option>
-                      ${M.localKeys.map((k) => `<option value="${esc(k.key)}" ${ch.key === k.key ? "selected" : ""}>${esc(k.label)}</option>`).join("")}
-                    </select>
-                    <input class="tv-input" type="password" style="flex:1" data-ch-f="key" data-id="${esc(ch.id)}" value="${esc(ch.key || "")}" placeholder="API Key" />
-                  </div>
-                  <div style="display:flex;gap:4px">
-                    <select class="tv-input" style="width:140px" data-ch-pickmod="${esc(ch.id)}">
-                      <option value="">模型 (${models.length})…</option>
-                      ${getRelayModels(ch.model).map((m) => `<option value="${esc(m)}" ${ch.model === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
-                    </select>
-                    <input class="tv-input" style="flex:1" data-ch-f="model" data-id="${esc(ch.id)}" value="${esc(ch.model || "")}" placeholder="模型 ID" />
-                  </div>
-                </div>
-              </div>`).join("") || ""}
-          </div>
+          <button type="button" class="btn sm pri" data-tv-go-settings="api">⚙ 前往酒馆设置配置模型路由与副渠道 →</button>
         </div>
 
         <!-- B. Window, Merge Thresholds & Injection -->
@@ -1194,11 +1067,6 @@
     root.querySelector("#tmVecSave")?.addEventListener("click", async () => {
       const nextVec = {
         ...(chr.vector || {}),
-        enabled: !!root.querySelector("#tmVecEnabled")?.checked,
-        embedding: { url: root.querySelector("#tmEmbUrl")?.value || "", key: root.querySelector("#tmEmbKey")?.value || "", model: root.querySelector("#tmEmbModel")?.value || "", timeoutSec: 15, retries: 1 },
-        rerank: { url: root.querySelector("#tmRrkUrl")?.value || "", key: root.querySelector("#tmRrkKey")?.value || "", model: root.querySelector("#tmRrkModel")?.value || "", timeoutSec: 20, retries: 1 },
-        queryRewrite: { useRelay: true, url: root.querySelector("#tmQwUrl")?.value || "http://127.0.0.1:8787/v1", key: root.querySelector("#tmQwKey")?.value || "", model: root.querySelector("#tmQwModel")?.value || "", timeoutSec: 60, retries: 1 },
-        queryRewriteMaxTokens: Number(root.querySelector("#tmQwMax")?.value || 8192),
         recall: {
           injectionDepth: Number(root.querySelector("#tmRcDepth")?.value ?? 2),
           rerankCandidates: Number(root.querySelector("#tmRcCand")?.value ?? 20),
@@ -1210,7 +1078,7 @@
         },
       };
       await app().saveStatePatch?.({ chronicle: { vector: nextVec } });
-      app().showToast?.("⚡ 向量检索配置已保存", "ok");
+      app().showToast?.("⚡ 向量召回参数已保存", "ok");
     });
     root.querySelector("#tmVecRebuild")?.addEventListener("click", () => rebuildVectorIndex(S));
     root.querySelector("#tmTestEmb")?.addEventListener("click", async () => {
@@ -1366,5 +1234,6 @@
     runAutoSummarizeIfNeeded,
     summarizeSingleFloor,
     checkAndAutoMerge,
+    rebuildVectorIndex,
   };
 })();

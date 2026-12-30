@@ -100,8 +100,8 @@
       const initialUrl = this.customSrc || POSE_ASSETS.overview;
       this.imgA.src = initialUrl;
       this.imgA.onerror = () => {
-        if (!this.imgA.src.includes("g01-mascot.webp")) {
-          this.imgA.src = "/static/g01-mascot.webp?v=g01v7";
+        if (!this.imgA.src.includes("g01-mascot.png")) {
+          this.imgA.src = "/static/g01-mascot.png?v=g01v7";
         }
       };
 

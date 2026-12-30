@@ -29,6 +29,7 @@ const state = {
   keyTest: {},
   login: null, // 手动登录的进行中状态
   showHiddenAccounts: false, // 是否展开已隐藏的上游账户
+  ovReveal: {}, // 总览隐私项明文展开状态（baseURL / lanURLs / upstream / listen / allAccounts / acct:<id>）
   context: null, // 最近请求的上下文快照
   ctxIndex: 0, // 当前查看第几条快照
   busy: false,
@@ -983,10 +984,21 @@ function showUpdateModal(info) {
 
 /* ---------------- 总览 ---------------- */
 
+function maskStars(val) {
+  const len = Math.min(18, Math.max(8, Math.round(String(val || "").length * 0.7)));
+  return "*".repeat(len);
+}
+
+function ovEyeBtn(key, tip = "") {
+  const shown = !!state.ovReveal[key];
+  return `<button type="button" class="btn sm" data-ov-eye="${esc(key)}" title="${shown ? "点击隐藏" : "点击显示"}${esc(tip)}" style="padding:2px 6px;min-width:0;display:inline-flex;align-items:center">${icon(shown ? "eyeOff" : "eye", 13)}</button>`;
+}
+
 function viewOverview() {
   const s = state.status;
   if (!s) return `<div class="empty"><span class="spin"></span> 正在读取状态…</div>`;
   const u = s.usage.windows.month;
+  const listenText = `${s.server.host}:${s.server.port}`;
 
   return `
   <div class="cols fade-in">
@@ -999,8 +1011,9 @@ function viewOverview() {
         </div>
         <div class="kv">
           <div class="k">Base URL</div>
-          <div class="v" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <code class="big" data-live="baseURL">${esc(s.server.baseURL)}</code>
+          <div class="v" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <code class="big" data-live="baseURL">${esc(state.ovReveal.baseURL ? s.server.baseURL : maskStars(s.server.baseURL))}</code>
+            ${ovEyeBtn("baseURL", " Base URL")}
             <button class="btn sm" data-copy="${esc(s.server.baseURL)}">${icon("copy", 13)}复制</button>
           </div>
           <div class="k">API 密钥</div>
@@ -1011,11 +1024,14 @@ function viewOverview() {
             .join("")}</span></div>
           ${
             s.server.lanURLs.length
-              ? `<div class="k">局域网地址</div><div class="v">${s.server.lanURLs.map((x) => `<code>${esc(x)}</code>`).join(" ")}</div>`
+              ? `<div class="k">局域网地址</div><div class="v" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${s.server.lanURLs.map((x) => `<code>${esc(state.ovReveal.lanURLs ? x : maskStars(x))}</code>`).join(" ")}${ovEyeBtn("lanURLs", " 局域网地址")}</div>`
               : ""
           }
           <div class="k">上游</div>
-          <div class="v"><code>${esc(s.upstream.baseURL)}</code></div>
+          <div class="v" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <code>${esc(state.ovReveal.upstream ? s.upstream.baseURL : maskStars(s.upstream.baseURL))}</code>
+            ${ovEyeBtn("upstream", " 上游地址")}
+          </div>
         </div>
       </div>
 
@@ -1040,7 +1056,11 @@ function viewOverview() {
             <span class="tag messages">messages ${s.runtime.routing.messages.length}</span>
             <span class="tag responses">responses ${s.runtime.routing.responses.length}</span>
             <span class="tag google">google ${s.runtime.routing.google?.length || 0}</span></div>
-          <div class="k">监听</div><div class="v"><code>${esc(s.server.host)}:${s.server.port}</code></div>
+          <div class="k">监听</div>
+          <div class="v" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <code>${esc(state.ovReveal.listen ? listenText : maskStars(listenText))}</code>
+            ${ovEyeBtn("listen", " 监听地址")}
+          </div>
           <div class="k">内存</div><div class="v muted" data-live="mem">${s.server.memoryMB} MB</div>
           <div class="k">Node</div><div class="v muted"><code>${esc(s.server.node)}</code></div>
           <div class="k">守护进程</div><div class="v">${s.supervised === undefined ? "—" : s.supervised ? '<span class="badge ok">已托管</span>' : '<span class="badge gray">独立运行</span>'}</div>
@@ -1054,8 +1074,12 @@ function viewOverview() {
           <div class="card-title">${icon("shield", 16)}上游账户</div>
           <div class="spacer"></div>
           <span data-live-auth-badge>${authBadge(s.auth.health)}</span>
+          ${ovEyeBtn("allAccounts", "全部账户")}
           <button class="btn sm" id="addAccount">${icon("plus", 13)}登录账户</button>
           <button class="btn sm" id="checkAuth">${icon("bolt", 13)}检查</button>
+        </div>
+        <div style="font-size:11.5px;line-height:1.55;color:#94a3b8;padding:7px 10px;margin-bottom:10px;border-radius:6px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.22)">
+          <strong style="color:#7dd3fc">支持登录：</strong>OpenCode Go / Zen 订阅账号（点「登录账户」走官方设备码或自动同步本机 OpenCode CLI）及 OpenCode 官方 Key；如需接入 DeepSeek / Claude / OpenAI / 第三方中转站，请在「养鱼核配置」或「酒馆设置 → 自定义外部 API」中配置。
         </div>
 
         ${renderLoginBox()}
@@ -1205,14 +1229,19 @@ function renderAccountRow(a) {
   }
 
   const isOwn = String(a.id).startsWith("desktop:own_") || String(a.id).startsWith("own_");
+  const acctKey = "acct:" + a.id;
+  const acctShown = Boolean(state.ovReveal.allAccounts || state.ovReveal[acctKey]);
+  const shownLabel = acctShown ? esc(a.label) : maskStars(a.label);
+  const shownKeyMask = acctShown ? esc(a.masked || "") : "********";
 
   return `<div class="acct-row ${a.active ? "active" : ""} ${a.disabled ? "is-off" : ""} ${a.hidden ? "is-hidden" : ""} ${isUnsub && !a.disabled ? "is-unsub" : ""}">
     <div class="acct-top">
       <div class="acct-identity">
         <span class="acct-kind ${isKey ? "key" : "desktop"}">${isKey ? "API Key" : "桌面版"}</span>
-        <span class="acct-label" title="${esc(a.label)}${reason ? " — " + esc(reason) : ""}">${esc(a.label)}${
-          isKey ? ` · <code>${esc(a.masked || "")}</code>` : ""
+        <span class="acct-label" title="${acctShown ? `${esc(a.label)}${reason ? " — " + esc(reason) : ""}` : "已隐藏，点旁边眼睛图标显示"}">${shownLabel}${
+          isKey ? ` · <code>${shownKeyMask}</code>` : ""
         }</span>
+        <button type="button" class="acct-toggle" data-ov-eye="${esc(acctKey)}" title="${acctShown ? "点击隐藏账户" : "点击显示账户"}" style="padding:1px 5px;display:inline-flex;align-items:center;flex-shrink:0">${icon(acctShown ? "eyeOff" : "eye", 12)}</button>
       </div>
       <span class="badge ${cls}" title="${esc(reason)}">${label}${a.health === "cooldown" && a.cooldownLeft ? ` ${a.cooldownLeft}s` : ""}</span>
     </div>
@@ -1439,15 +1468,27 @@ function viewModels() {
   ];
 
   return `
-  <div class="fade-in">
-    <div class="model-summary">
-      <div class="stat"><div class="label">全部模型</div><div class="value">${total}<small>个</small></div></div>
-      <div class="stat"><div class="label">当前匹配</div><div class="value acc" id="modelMatchCount">${list.length}<small>个</small></div></div>
-      <div class="stat"><div class="label">免费可用</div><div class="value ok">${freeCount}<small>个</small></div></div>
-      <div class="stat"><div class="label">思考 / 图像</div><div class="value">${reasonCount}<small> / ${visionCount}</small></div></div>
+  <div class="p5-hud-frame p5-models-frame fade-in">
+    <div class="p5-models-kpis">
+      <div class="stat is-cyan">
+        <div class="label">全部模型${freeCount > 0 ? ` <span class="badge ok" style="margin-left:4px">${freeCount} 免费</span>` : ""}</div>
+        <div class="value">${total}<small>个</small></div>
+      </div>
+      <div class="stat is-sky">
+        <div class="label">当前匹配</div>
+        <div class="value acc" id="modelMatchCount">${list.length}<small>个</small></div>
+      </div>
+      <div class="stat is-violet">
+        <div class="label">支持思考</div>
+        <div class="value p5-kpi-violet">${reasonCount}<small>个</small></div>
+      </div>
+      <div class="stat is-emerald">
+        <div class="label">支持图像</div>
+        <div class="value ok">${visionCount}<small>个</small></div>
+      </div>
     </div>
 
-    <div class="card">
+    <div class="card p5-models-bar">
       <div class="filter-bar">
         <div class="filter-row">
           <div class="grow"><input type="text" id="mq" placeholder="搜索模型 ID 或名称…" value="${esc(f.q)}" /></div>
@@ -1471,16 +1512,18 @@ function viewModels() {
           </div>
         </div>
       </div>
+    </div>
 
+    <div class="p5-models-scroll">
       <div data-list="models">${(state.modelView === "table" ? renderModelsTable(list) : renderModelsCards(list)) + renderPager("models", list.length, size)}</div>
 
-      <div class="hint" style="margin-top:14px">
-        点击任意<b>模型 ID</b> 可一键复制，点「<b>去测试</b>」可直接带着该模型跳到测试页。<br />
-        「图像 / 工具 / 思考 / JSON」都是把每个模型<b>实测跑出来</b>的结果：
-        图像=真的能认出颜色，工具=真的会返回 <code>tool_calls</code>，思考=返回 <code>reasoning_content</code>，
-        JSON=开了 <code>response_format</code> 后真的输出合法 JSON。<br />
-        「上下文」是模型的最大输入窗口，来自官方模型库 models.dev（和 OpenCode 自己显示的一致）；中转站不会截断上下文。
-      </div>
+      <details class="p5-models-legend">
+        <summary>💡 能力实测与上下文说明（点击展开）</summary>
+        <div class="p5-models-legend-body">
+          点击任意<b>模型 ID</b> 可一键复制，点「<b>去测试</b>」可直接带着该模型跳到测试页。<br />
+          「图像 / 工具 / 思考 / JSON」均为各模型实测能力：图像 = 支持视觉识图，工具 = 返回 <code>tool_calls</code>，思考 = 返回 <code>reasoning_content</code>，JSON = 严格 JSON 输出；「上下文」为官方最大输入窗口，中转站不做截断。
+        </div>
+      </details>
     </div>
   </div>`;
 }
@@ -1492,52 +1535,56 @@ function viewPlayground() {
   const groups = groupModels();
 
   return `
-  <div class="cols fade-in">
-    <div class="card">
-      <div class="card-head"><div class="card-title">${icon("playground", 16)}请求</div></div>
+  <div class="p5-hud-frame p5-play-frame fade-in">
+    <div class="p5-play-scroll">
+      <div class="cols">
+        <div class="card">
+          <div class="card-head"><div class="card-title">${icon("playground", 16)}请求</div></div>
 
-      <label class="field"><span>模型</span>
-        <select id="pModel">
-          ${groups
-            .map(
-              (g) => `<optgroup label="${esc(g.label)}">${g.items
-                .map((m) => `<option value="${esc(m.id)}" ${m.id === e.model ? "selected" : ""}>${esc(m.id)}</option>`)
-                .join("")}</optgroup>`
-            )
-            .join("")}
-        </select>
-        <small>
-          要控制思考强度：在模型名后面加 <code>-think-low</code> / <code>-think-medium</code> / <code>-think-high</code> / <code>-think-max</code>；
-          完全关掉思考请到「配置 → 思维强度」选「关闭思考」。
-        </small>
-      </label>
+          <label class="field"><span>模型</span>
+            <select id="pModel">
+              ${groups
+                .map(
+                  (g) => `<optgroup label="${esc(g.label)}">${g.items
+                    .map((m) => `<option value="${esc(m.id)}" ${m.id === e.model ? "selected" : ""}>${esc(m.id)}</option>`)
+                    .join("")}</optgroup>`
+                )
+                .join("")}
+            </select>
+            <small>
+              要控制思考强度：在模型名后面加 <code>-think-low</code> / <code>-think-medium</code> / <code>-think-high</code> / <code>-think-max</code>；
+              完全关掉思考请到「设置 → 思维强度」选「关闭思考」。
+            </small>
+          </label>
 
-      <label class="field"><span>系统提示（可选）</span>
-        <textarea id="pSystem" placeholder="例如：你是一个简洁的中文助手">${esc(e.system)}</textarea></label>
+          <label class="field"><span>系统提示（可选）</span>
+            <textarea id="pSystem" placeholder="例如：你是一个简洁的中文助手">${esc(e.system)}</textarea></label>
 
-      <label class="field"><span>用户消息</span>
-        <textarea id="pPrompt" placeholder="例如：用四个字回答，今天天气如何？">${esc(e.prompt)}</textarea></label>
+          <label class="field"><span>用户消息</span>
+            <textarea id="pPrompt" placeholder="例如：用四个字回答，今天天气如何？">${esc(e.prompt)}</textarea></label>
 
-      <div class="row-between" style="margin-bottom:14px">
-        <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
-          <label class="field" style="width:120px;margin:0"><span>最大 token</span>
-            <input type="number" id="pMax" min="1" max="32000" value="${e.maxTokens}" /></label>
-          <label class="switch"><input type="checkbox" id="pStream" ${e.stream ? "checked" : ""} /><span class="track"></span>流式输出</label>
+          <div class="row-between" style="margin-bottom:14px">
+            <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+              <label class="field" style="width:120px;margin:0"><span>最大 token</span>
+                <input type="number" id="pMax" min="1" max="32000" value="${e.maxTokens}" /></label>
+              <label class="switch"><input type="checkbox" id="pStream" ${e.stream ? "checked" : ""} /><span class="track"></span>流式输出</label>
+            </div>
+            <button class="btn primary" id="pSend">发送测试</button>
+          </div>
+
+          <div class="hint">推理模型（GLM / DeepSeek / Qwen）建议最大 token 设到 <b>800</b> 以上，否则思考会把预算吃光、正文为空。</div>
         </div>
-        <button class="btn primary" id="pSend">发送测试</button>
-      </div>
 
-      <div class="hint">推理模型（GLM / DeepSeek / Qwen）建议最大 token 设到 <b>800</b> 以上，否则思考会把预算吃光、正文为空。</div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <div class="card-title">${icon("layers", 16)}响应</div>
-        <div class="spacer"></div>
-        <span id="pBadge">${state.lastTest ? `<span class="badge ${state.lastTest.ok ? "ok" : "bad"}">${state.lastTest.ok ? "成功" : "失败"}</span>` : ""}</span>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">${icon("layers", 16)}响应</div>
+            <div class="spacer"></div>
+            <span id="pBadge">${state.lastTest ? `<span class="badge ${state.lastTest.ok ? "ok" : "bad"}">${state.lastTest.ok ? "成功" : "失败"}</span>` : ""}</span>
+          </div>
+          <div id="pOut">${state.lastTest ? renderTestResult(state.lastTest) : '<div class="chat-out placeholder">还没测试过，填好左边内容后点「发送测试」</div>'}</div>
+          <div id="pStats"></div>
+        </div>
       </div>
-      <div id="pOut">${state.lastTest ? renderTestResult(state.lastTest) : '<div class="chat-out placeholder">还没测试过，填好左边内容后点「发送测试」</div>'}</div>
-      <div id="pStats"></div>
     </div>
   </div>`;
 }
@@ -1721,52 +1768,70 @@ function renderUsageAccounts() {
     return '<div class="card p5-usage-section"><div class="empty">找不到该账户</div></div>';
   }
 
-  return `<div class="p5-quota-grid">
-    ${targetList
-      .map((a) => {
-        const q = a.quota || {};
-        const isUnsub = a.health === "unsubscribed" || q.status === "unsubscribed";
-        const isErr = q.status === "error" || q.status === "unauthorized";
-        const cycle = a.kind === "key" ? "长期有效" : isUnsub ? "订阅已到期" : formatCycleReset(q.monthly?.resetsAt) || "自动续期";
-        const badgeCls = a.health === "ok" ? "ok" : a.health === "cooldown" ? "warn" : isUnsub ? "bad" : "gray";
-        const badgeTxt = a.health === "ok" ? "可用" : a.health === "cooldown" ? "冷却中" : isUnsub ? "已到期" : a.disabled ? "已停用" : "异常";
-        const items = [
-          { short: "5H", d: q.rolling },
-          { short: "7D", d: q.weekly },
-          { short: "本月", d: q.monthly },
-        ];
-        return `<div class="card acct-quota-card p5-quota-card">
-          <div class="p5-quota-top">
-            <span class="acct-kind ${a.kind === "key" ? "key" : "desktop"}">${a.kind === "key" ? "KEY" : "桌面版"}</span>
-            <span class="p5-quota-name" title="${esc(a.label)}">${esc(a.label)}</span>
-            <span class="p5-quota-cycle">${esc(cycle)}</span>
-            <span class="badge ${badgeCls}">${badgeTxt}</span>
-          </div>
-          ${
-            isUnsub
-              ? '<div class="p5-quota-warn">Go 订阅已到期 · 自动跳过</div>'
-              : isErr
+  const isExpired = (a) => a.health === "unsubscribed" || a.quota?.status === "unsubscribed";
+  const activeList = targetList.filter((a) => !isExpired(a));
+  const expiredList = targetList.filter((a) => isExpired(a));
+
+  const activeHtml = activeList.length
+    ? `<div class="p5-quota-grid">
+      ${activeList
+        .map((a) => {
+          const q = a.quota || {};
+          const isErr = q.status === "error" || q.status === "unauthorized";
+          const cycle = a.kind === "key" ? "长期有效" : formatCycleReset(q.monthly?.resetsAt) || "自动续期";
+          const badgeCls = a.health === "ok" ? "ok" : a.health === "cooldown" ? "warn" : "gray";
+          const badgeTxt = a.health === "ok" ? "可用" : a.health === "cooldown" ? "冷却中" : a.disabled ? "已停用" : "异常";
+          const items = [
+            { short: "5H 窗口", d: q.rolling },
+            { short: "7D 窗口", d: q.weekly },
+            { short: "本月周期", d: q.monthly },
+          ];
+          return `<div class="card acct-quota-card p5-quota-card">
+            <div class="p5-quota-top">
+              <span class="acct-kind ${a.kind === "key" ? "key" : "desktop"}">${a.kind === "key" ? "KEY" : "桌面版"}</span>
+              <span class="p5-quota-name" title="${esc(a.label)}">${esc(a.label)}</span>
+              <span class="p5-quota-cycle">${esc(cycle)}</span>
+              <span class="badge ${badgeCls}">${badgeTxt}</span>
+            </div>
+            ${
+              isErr
                 ? `<div class="p5-quota-warn">${esc(q.error || "额度同步失败")}</div>`
                 : `<div class="p5-quota-meters-3">
-            ${items
-              .map((it) => {
-                const pct = it.d?.percent ?? null;
-                return `<div class="p5-qmeter">
-                  <div class="p5-qmeter-head">
-                    <span>${it.short}</span>
-                    <b class="${pct === null ? "" : pctClass(pct)}">${pct === null ? "—" : pct.toFixed(1) + "%"}</b>
-                  </div>
-                  <div class="bar ${pct === null ? "" : barClass(pct)}"><i style="width:${Math.min(100, pct || 0).toFixed(2)}%"></i></div>
-                  ${it.d?.resetsAt ? `<div class="p5-qmeter-sub">${timeStr(it.d.resetsAt)}</div>` : '<div class="p5-qmeter-sub">实时同步</div>'}
-                </div>`;
-              })
-              .join("")}
+              ${items
+                .map((it) => {
+                  const pct = it.d?.percent ?? null;
+                  return `<div class="p5-qmeter">
+                    <div class="p5-qmeter-head">
+                      <span>${it.short}</span>
+                      <b class="${pct === null ? "" : pctClass(pct)}">${pct === null ? "—" : pct.toFixed(1) + "%"}</b>
+                    </div>
+                    <div class="bar ${pct === null ? "" : barClass(pct)}"><i style="width:${Math.min(100, pct || 0).toFixed(2)}%"></i></div>
+                    ${it.d?.resetsAt ? `<div class="p5-qmeter-sub">${timeStr(it.d.resetsAt)}</div>` : '<div class="p5-qmeter-sub">实时同步</div>'}
+                  </div>`;
+                })
+                .join("")}
+            </div>`
+            }
+          </div>`;
+        })
+        .join("")}
+    </div>`
+    : "";
+
+  const expiredHtml = expiredList.length
+    ? `<div class="p5-expired-stack">${expiredList
+        .map(
+          (a) => `<div class="p5-quota-expired-bar">
+            <span class="acct-kind desktop">${a.kind === "key" ? "KEY" : "桌面版"}</span>
+            <span class="p5-quota-name" title="${esc(a.label)}">${esc(a.label)}</span>
+            <span class="muted" style="font-size:11px">Go 订阅已到期 · 请求自动跳过</span>
+            <span class="badge bad">已到期</span>
           </div>`
-          }
-        </div>`;
-      })
-      .join("")}
-  </div>`;
+        )
+        .join("")}</div>`
+    : "";
+
+  return `${activeHtml}${expiredHtml}`;
 }
 
 function viewUsage() {
@@ -1774,8 +1839,12 @@ function viewUsage() {
   if (!s) return `<div class="empty"><span class="spin"></span> 读取中…</div>`;
   const accts = accountListSafe();
   const sel = state.usageAccount || "all";
+  const dayAll = s.usage.windows.day || { cost: 0, requests: 0 };
+  const weekAll = s.usage.windows.week || { cost: 0, requests: 0 };
   const monthAll = s.usage.windows.month || { cost: 0, requests: 0, prompt: 0, completion: 0, models: [], byAccount: [] };
   const curMonth = currentUsageMonth();
+  const avgIn = curMonth.requests > 0 ? Math.round((curMonth.prompt || 0) / curMonth.requests) : 0;
+  const avgOut = curMonth.requests > 0 ? Math.round((curMonth.completion || 0) / curMonth.requests) : 0;
 
   return `
   <div class="p5-hud-frame p5-usage-frame fade-in">
@@ -1807,10 +1876,26 @@ function viewUsage() {
 
     <div class="p5-usage-scroll">
       <div class="p5-usage-kpis">
-        <div class="stat"><div class="label">本月折算花费</div><div class="value acc" ${sel === "all" ? 'data-live="monthCost"' : ""}>${money(curMonth.cost)}</div></div>
-        <div class="stat"><div class="label">请求次数</div><div class="value" ${sel === "all" ? 'data-live="monthReq"' : ""}>${nfmt(curMonth.requests)}</div></div>
-        <div class="stat"><div class="label">输入 tokens</div><div class="value" ${sel === "all" ? 'data-live="monthIn"' : ""}>${nfmt(curMonth.prompt)}</div></div>
-        <div class="stat"><div class="label">输出 tokens</div><div class="value" ${sel === "all" ? 'data-live="monthOut"' : ""}>${nfmt(curMonth.completion)}</div></div>
+        <div class="stat is-cyan">
+          <div class="label">本月折算花费</div>
+          <div class="value acc" ${sel === "all" ? 'data-live="monthCost"' : ""}>${money(curMonth.cost)}</div>
+          <div class="stat-sub">今日 ${money(dayAll.cost)} · 本周 ${money(weekAll.cost)}</div>
+        </div>
+        <div class="stat is-violet">
+          <div class="label">请求次数</div>
+          <div class="value p5-kpi-violet" ${sel === "all" ? 'data-live="monthReq"' : ""}>${nfmt(curMonth.requests)}</div>
+          <div class="stat-sub">今日 ${nfmt(dayAll.requests)} 次 · 本周 ${nfmt(weekAll.requests)} 次</div>
+        </div>
+        <div class="stat is-emerald">
+          <div class="label">输入 Tokens</div>
+          <div class="value ok" ${sel === "all" ? 'data-live="monthIn"' : ""}>${nfmt(curMonth.prompt)}</div>
+          <div class="stat-sub">均值 ${nfmt(avgIn)} tok / 次</div>
+        </div>
+        <div class="stat is-amber">
+          <div class="label">输出 Tokens</div>
+          <div class="value p5-kpi-amber" ${sel === "all" ? 'data-live="monthOut"' : ""}>${nfmt(curMonth.completion)}</div>
+          <div class="stat-sub">均值 ${nfmt(avgOut)} tok / 次</div>
+        </div>
       </div>
 
       <div data-live-usage-accounts>${renderUsageAccounts()}</div>
@@ -1943,22 +2028,25 @@ function renderOfficialModels(logs) {
 function renderUsageList(month) {
   if (!month.models.length)
     return `<div class="empty">本月还没有经过中转站的请求<br /><span class="muted">去「测试」页发一条试试</span></div>`;
+  const totalCost = month.models.reduce((sum, x) => sum + (Number(x.cost) || 0), 0) || 1e-9;
+  const maxCost = Math.max(...month.models.map((x) => Number(x.cost) || 0), 1e-9);
   const shown = pageSlice(month.models, "usage");
   return (
     shown
       .map((m) => {
-        const pct = m.percent ?? 0;
-        const cls = pct >= 85 ? "bad" : pct >= 60 ? "warn" : "";
+        const share = ((Number(m.cost) || 0) / totalCost) * 100;
+        const barPct = m.percent !== null && m.percent !== undefined ? m.percent : ((Number(m.cost) || 0) / maxCost) * 100;
+        const cls = (m.percent ?? 0) >= 85 ? "bad" : (m.percent ?? 0) >= 60 ? "warn" : "";
         return `<div class="usage-row">
       <div class="usage-top">
-        <span class="usage-name">${esc(m.model)}</span>
+        <span class="usage-name">${esc(m.model)} <span class="badge info">${share.toFixed(1)}%</span></span>
         <span class="usage-meta">
-          ${money(m.cost)}${m.limit ? ` / ${money(m.limit, 2)}` : ""}
-          ${m.percent !== null ? ` · ${m.percent.toFixed(2)}%` : ""}
+          <b>${money(m.cost)}</b>${m.limit ? ` / ${money(m.limit, 2)}` : ""}
+          ${m.percent !== null && m.percent !== undefined ? ` · ${m.percent.toFixed(2)}%` : ""}
           · ${m.requests} 次 · ${nfmt(m.prompt)}↑ ${nfmt(m.completion)}↓
         </span>
       </div>
-      <div class="bar ${cls}"><i style="width:${Math.min(100, pct).toFixed(2)}%"></i></div>
+      <div class="bar ${cls}"><i style="width:${Math.max(2, Math.min(100, barPct)).toFixed(2)}%"></i></div>
     </div>`;
       })
       .join("") + renderPager("usage", month.models.length, state.pageSize.usage)
@@ -2384,8 +2472,9 @@ function viewSettings() {
   let pane = "";
   if (tab === "server") {
     pane = `
-    <div class="settings-grid-2">
-      <div class="card">
+    <div class="p5-settings-grid">
+      <div class="card p5-set-card">
+        <div class="p5-set-kicker">NETWORK // 监听与订阅套餐</div>
         <div class="card-head"><div class="card-title">${icon("link", 16)}网络与套餐</div></div>
         <div style="display:flex;gap:12px;flex-wrap:wrap">
           <label class="field" style="flex:1;min-width:150px"><span>监听地址</span>
@@ -2402,45 +2491,48 @@ function viewSettings() {
             <option value="go-plus" ${c.plan === "go-plus" ? "selected" : ""}>Go Plus（$40/月）</option>
           </select>
           <small>影响「用量」页里额度百分比的换算基准</small></label>
-        <label class="switch" style="margin-bottom:16px">
+        <label class="switch" style="margin-bottom:14px">
           <input type="checkbox" id="cOpenBrowser" ${c.openBrowser ? "checked" : ""} />
           <span class="track"></span>后台启动时自动唤起独立窗口
         </label>
-        <button class="btn primary" id="saveServer">保存服务设置</button>
+        <div><button class="btn primary" id="saveServer">💾 保存服务设置</button></div>
       </div>
 
-      <div style="display:flex;flex-direction:column;gap:16px">
-        <div class="card">
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="card p5-set-card">
+          <div class="p5-set-kicker">SECURITY // 主访问密钥</div>
           <div class="card-head"><div class="card-title">${icon("shield", 16)}主访问密钥</div></div>
-          <label class="field"><span>每行一个，留空 = 不校验</span>
-            <textarea id="cApiKeys" style="min-height:76px" placeholder="留空即可，一般直接使用「密钥」页里的限额访问密钥">${esc((c.apiKeys || []).join("\n"))}</textarea>
+          <label class="field" style="margin-bottom:8px"><span>每行一个，留空 = 不校验</span>
+            <textarea id="cApiKeys" style="min-height:74px" placeholder="留空即可，一般直接使用「密钥」页里的限额访问密钥">${esc((c.apiKeys || []).join("\n"))}</textarea>
             <small>主密钥不受额度限制；官方 API Key 请在「<b>密钥</b>」页管理。</small>
           </label>
           ${
             (c.apiKeys || []).some((k) => (c.upstream.keys || []).includes(k))
-              ? `<div class="hint warn" style="margin-bottom:10px">检测到主密钥与官方 Key 重复 <button class="btn sm" id="fixMasterKey" style="margin-left:8px">一键清空</button></div>`
+              ? `<div class="hint warn" style="margin-bottom:8px">检测到主密钥与官方 Key 重复 <button class="btn sm" id="fixMasterKey" style="margin-left:8px">一键清空</button></div>`
               : ""
           }
           ${
             (s?.client?.duplicateMasters || 0) > 0
-              ? `<div class="hint warn" style="margin-bottom:10px">主密钥与访问密钥重复，会导致额度限制失效 <button class="btn sm" id="dedupeMasterKey" style="margin-left:8px">一键清空</button></div>`
+              ? `<div class="hint warn" style="margin-bottom:8px">主密钥与访问密钥重复，会导致额度限制失效 <button class="btn sm" id="dedupeMasterKey" style="margin-left:8px">一键清空</button></div>`
               : ""
           }
         </div>
 
-        <div class="card">
+        <div class="card p5-set-card">
+          <div class="p5-set-kicker">BACKUP // 配置导出</div>
           <div class="card-head"><div class="card-title">${icon("copy", 16)}配置备份</div></div>
-          <p class="muted" style="margin:0 0 12px">导出内容包含明文密钥，请注意妥善保管。</p>
+          <p class="muted" style="margin:0 0 10px;font-size:12px">导出内容包含明文密钥，请注意妥善保管。</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn" id="copyConfig">${icon("copy", 13)}复制当前配置</button>
-            <button class="btn" id="copyEnv">${icon("copy", 13)}复制环境变量</button>
+            <button class="btn sm" id="copyConfig">${icon("copy", 13)}复制当前配置</button>
+            <button class="btn sm" id="copyEnv">${icon("copy", 13)}复制环境变量</button>
           </div>
         </div>
       </div>
     </div>`;
   } else if (tab === "cred") {
     pane = `
-    <div class="card settings-narrow">
+    <div class="card p5-set-card">
+      <div class="p5-set-kicker">AUTH // 上游凭据与认证模式</div>
       <div class="card-head"><div class="card-title">${icon("keys", 16)}上游凭据与认证</div></div>
       <label class="field"><span>取用模式</span>
         <select id="cAuthMode">
@@ -2456,11 +2548,12 @@ function viewSettings() {
         <label class="field" style="flex:1.4;min-width:240px"><span>上游地址</span>
           <input type="text" id="cBaseURL" value="${esc(c.upstream.baseURL)}" /></label>
       </div>
-      <button class="btn primary" id="saveCred">保存凭据设置</button>
+      <div><button class="btn primary" id="saveCred">💾 保存凭据设置</button></div>
     </div>`;
   } else if (tab === "model") {
     pane = `
-    <div class="card settings-narrow">
+    <div class="card p5-set-card">
+      <div class="p5-set-kicker">REASONING // 全局思考强度与别名映射</div>
       <div class="card-head"><div class="card-title">${icon("models", 16)}模型思考强度与别名</div></div>
       <label class="field"><span>全局思维强度（不思考的模型会自动忽略）</span>
         <select id="cThinking">
@@ -2474,13 +2567,14 @@ function viewSettings() {
         <small>也可在模型名后临时附加 <code>-think-low</code> / <code>-think-medium</code> / <code>-think-high</code> / <code>-think-max</code>。</small>
       </label>
       <label class="field"><span>模型别名映射（JSON）</span>
-        <textarea id="cAliases" style="min-height:140px">${esc(JSON.stringify(c.aliases || {}, null, 2))}</textarea></label>
-      <button class="btn primary" id="saveModel">保存模型设置</button>
+        <textarea id="cAliases" style="min-height:130px;font-family:Consolas,monospace">${esc(JSON.stringify(c.aliases || {}, null, 2))}</textarea></label>
+      <div><button class="btn primary" id="saveModel">💾 保存模型设置</button></div>
     </div>`;
   } else {
     pane = `
-    <div class="settings-grid-2">
-      <div class="card">
+    <div class="p5-settings-grid">
+      <div class="card p5-set-card">
+        <div class="p5-set-kicker">EMBEDDING // 向量化服务</div>
         <div class="card-head">
           <div class="card-title">${icon("layers", 16)}向量化（Embedding）</div>
           <div class="spacer"></div>
@@ -2494,12 +2588,13 @@ function viewSettings() {
         <label class="field"><span>密钥（可选）</span>
           <input type="text" id="cEmbKey" value="${esc(s.extra?.embedding?.apiKey || "")}" placeholder="本地服务不用填" /></label>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-          <button class="btn primary" id="saveExtra">保存向量化与重排</button>
+          <button class="btn primary" id="saveExtra">💾 保存向量化与重排</button>
           <button class="btn" id="detectExtra">${icon("refresh", 13)}探测本机 Ollama</button>
         </div>
       </div>
 
-      <div class="card">
+      <div class="card p5-set-card">
+        <div class="p5-set-kicker">RERANK // 检索重排服务</div>
         <div class="card-head"><div class="card-title">${icon("layers", 16)}重排（Rerank）</div></div>
         <label class="field"><span>重排模式</span>
           <select id="cRerankMode">
@@ -2515,9 +2610,9 @@ function viewSettings() {
         <label class="field"><span>重排服务地址（可选）</span>
           <input type="text" id="cRerankURL" value="${esc(s.extra?.rerank?.baseURL || "")}" placeholder="例如 https://api.siliconflow.cn/v1" /></label>
         <div style="display:flex;gap:12px;flex-wrap:wrap">
-          <label class="field" style="flex:1;min-width:150px"><span>模型名</span>
+          <label class="field" style="flex:1;min-width:140px"><span>模型名</span>
             <input type="text" id="cRerankModel" value="${esc(s.extra?.rerank?.model || "")}" placeholder="BAAI/bge-reranker-v2-m3" /></label>
-          <label class="field" style="flex:1;min-width:150px"><span>密钥（可选）</span>
+          <label class="field" style="flex:1;min-width:140px"><span>密钥（可选）</span>
             <input type="text" id="cRerankKey" value="${esc(s.extra?.rerank?.apiKey || "")}" /></label>
         </div>
         <label class="field"><span>兜底打分模型</span>
@@ -2531,13 +2626,16 @@ function viewSettings() {
   }
 
   return `
-  <div class="settings-hub fade-in">
-    <div class="settings-tabs">
-      ${SETTINGS_TABS.map(
-        (t) => `<button class="settings-tab ${tab === t.id ? "active" : ""}" data-settings-tab="${t.id}">${icon(t.icon, 14)}<span>${t.label}</span></button>`
-      ).join("")}
+  <div class="p5-hud-frame p5-settings-frame fade-in">
+    <div class="p5-settings-head">
+      <div class="p5-set-tabs">
+        ${SETTINGS_TABS.map(
+          (t) => `<button class="p5-set-tab ${tab === t.id ? "active" : ""}" data-settings-tab="${t.id}"><span>${icon(t.icon, 14)}</span><span>${t.label}</span></button>`
+        ).join("")}
+      </div>
+      <span class="p5-set-live-pill">${esc(c.host)}:${c.port} · ${c.plan === "go-plus" ? "Go Plus" : "Go"}</span>
     </div>
-    <div class="settings-pane">${pane}</div>
+    <div class="p5-settings-scroll">${pane}</div>
   </div>`;
 }
 
@@ -3226,6 +3324,27 @@ async function handleClick(e) {
     }
     render();
     return toast(makeHidden ? "已从列表收起（仍可随时恢复）" : "已重新显示", "ok");
+  }
+
+  /* ---- 总览隐私项：小眼睛显隐切换 ---- */
+  const eyeEl = e.target.closest("[data-ov-eye]");
+  if (eyeEl) {
+    const k = eyeEl.dataset.ovEye;
+    if (k === "allAccounts") {
+      const next = !state.ovReveal.allAccounts;
+      state.ovReveal.allAccounts = next;
+      for (const key of Object.keys(state.ovReveal)) {
+        if (key.startsWith("acct:")) delete state.ovReveal[key];
+      }
+    } else {
+      const cur = Boolean(state.ovReveal[k] || (k.startsWith("acct:") && state.ovReveal.allAccounts));
+      if (k.startsWith("acct:") && state.ovReveal.allAccounts && cur) {
+        state.ovReveal.allAccounts = false;
+      }
+      state.ovReveal[k] = !cur;
+    }
+    render();
+    return;
   }
 
   /* ---- 上游账户：展开 / 收起已隐藏 ---- */

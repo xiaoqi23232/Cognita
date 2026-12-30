@@ -477,7 +477,10 @@
     return `
       <div class="tv-split-2">
         <div class="arc-panel-box">
-          <div class="arc-box-title">🐱 哈基米助手 · 运行时开关</div>
+          <div class="tv-bar-wrap" style="justify-content:space-between">
+            <div class="arc-box-title">🐱 哈基米助手 · 运行时开关</div>
+            <button type="button" class="btn sm" data-tv-go-settings="engines">🚀 去酒馆设置统一启停 →</button>
+          </div>
           <div style="display:grid;gap:8px;margin-top:8px">
             <label class="tv-chk"><input type="checkbox" id="tpAsstEn" ${a.enabled !== false ? "checked" : ""} /> 启用哈基米助手运行引擎</label>
             <label class="tv-chk"><input type="checkbox" id="tpAsstIframe" ${a.renderHtmlIframe !== false ? "checked" : ""} /> 渲染角色 HTML/CSS/JS 前端状态栏（沙箱 iframe）</label>
@@ -535,68 +538,39 @@
           </div>
         </div>
 
-        <div class="tv-split-2">
-          <div class="arc-panel-box">
-            <div class="arc-box-title">🎞 渲染通道路由</div>
-            <div class="arc-pill-group" style="margin:8px 0 10px">
-              <button class="btn sm ${chan === "openai" ? "pri" : ""}" data-tp-chan="openai">中转 / OpenAI 生图</button>
-              <button class="btn sm ${chan === "comfyui" ? "pri" : ""}" data-tp-chan="comfyui">ComfyUI 节点引擎</button>
-              <button class="btn sm ${chan === "novelai" ? "pri" : ""}" data-tp-chan="novelai">NovelAI 通道</button>
-            </div>
-            <div style="display:grid;gap:8px">
-              ${chan === "comfyui" ? `
-                <label class="tv-field"><span>ComfyUI 服务地址</span><input id="tpComfyUrl" class="tv-input" value="${esc(cfg.comfyUrl || "http://127.0.0.1:8188")}" placeholder="http://127.0.0.1:8188" /></label>
-                <div class="tv-grid-2">
-                  <label class="tv-field"><span>调度模式</span>
-                    <select id="tpComfyMode" class="tv-input">
-                      <option value="simple" ${cfg.comfyMode !== "workflow" ? "selected" : ""}>标准参数</option>
-                      <option value="workflow" ${cfg.comfyMode === "workflow" ? "selected" : ""}>自定义 API 工作流</option>
-                    </select>
-                  </label>
-                  <label class="tv-field"><span>底模 Checkpoint</span><input id="tpComfyCkpt" class="tv-input" value="${esc(cfg.comfyCheckpoint || "")}" placeholder="model.safetensors" /></label>
-                </div>
-                <label class="tv-field"><span>工作流模板 JSON（支持 {{prompt}} {{negative}} {{width}} {{height}}）</span>
-                  <textarea id="tpComfyWf" class="tv-textarea" style="min-height:66px">${esc(cfg.comfyWorkflows?.[0]?.json || "")}</textarea>
-                </label>
-              ` : chan === "novelai" ? `
-                <label class="tv-field"><span>NovelAI 接口地址</span><input id="tpNaiUrl" class="tv-input" value="${esc(cfg.naiEndpoints?.[0]?.url || "https://image.novelai.net/ai/generate-image")}" /></label>
-                <label class="tv-field"><span>API Token</span><input id="tpNaiKey" class="tv-input" type="password" value="${esc(cfg.naiEndpoints?.[0]?.key || "")}" placeholder="pst-..." /></label>
-                <label class="tv-field"><span>画风前缀词</span><input id="tpNaiArtist" class="tv-input" value="${esc(cfg.naiPresets?.[0]?.artistTags || "")}" placeholder="masterpiece, anime style" /></label>
-              ` : `
-                <label class="tv-field"><span>生图接口 Base URL</span><input id="tpOaiUrl" class="tv-input" value="${esc(cfg.openaiBaseUrl || "http://127.0.0.1:8787/v1")}" /></label>
-                <div class="tv-grid-2">
-                  <label class="tv-field"><span>生图模型</span><input id="tpOaiModel" class="tv-input" value="${esc(cfg.openaiModel || "gemini-nano-banana-3")}" /></label>
-                  <label class="tv-field"><span>密钥（本机可留空）</span><input id="tpOaiKey" class="tv-input" type="password" value="${esc(cfg.openaiApiKey || "")}" /></label>
-                </div>
-              `}
-              <div class="tv-bar-wrap" style="margin-top:4px">
-                <button class="btn pri" id="tpSavePainter">💾 保存星绘工坊</button>
-                <button class="btn" id="tpTestPaint" ${P.paintBusy ? "disabled" : ""}>${P.paintBusy ? "渲染中…" : "🧪 试绘样张"}</button>
-              </div>
+        <div class="arc-panel-box" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="display:grid;gap:4px">
+            <div class="arc-box-title">🎞 渲染通道路由（生图 API 已统一收口至「酒馆设置 → API 与模型中枢」）</div>
+            <div class="muted" style="font-size:12px">
+              当前通道：<strong>${chan === "comfyui" ? `ComfyUI (${esc(cfg.comfyUrl || "127.0.0.1:8188")})` : (chan === "novelai" ? "NovelAI 官方通道" : `OpenAI / 中转站 (${esc(cfg.openaiModel || "gemini-nano-banana-3")})`)}</strong>
             </div>
           </div>
+          <div class="tv-bar-wrap" style="gap:6px">
+            <button type="button" class="btn sm" id="tpTestPaint" ${P.paintBusy ? "disabled" : ""}>${P.paintBusy ? "渲染中…" : "🧪 试绘样张"}</button>
+            <button type="button" class="btn sm pri" data-tv-go-settings="api">⚙ 前往酒馆设置修改生图 API →</button>
+          </div>
+        </div>
 
-          <div class="arc-panel-box">
-            <div class="arc-box-title">🪪 角色形象锁定卡（Persona Lock · @标记替换）</div>
-            <div class="tv-bar-wrap" style="margin:8px 0">
-              <input id="tpAncName" class="tv-input" style="width:110px" placeholder="角色代号" />
-              <input id="tpAncTags" class="tv-input" style="flex:1" placeholder="固定英文外貌词条（发色/瞳色/服饰）" />
-              <button class="btn pri" id="tpAddAnc">+ 锁定</button>
-            </div>
-            <div style="display:grid;gap:6px;max-height:220px;overflow-y:auto">
-              ${allAnchors.map((a) => `
-                <div class="tv-ledger-item tv-bar-wrap" style="justify-content:space-between">
-                  <div style="min-width:0;flex:1">
-                    <span class="tv-tag" style="color:${a._g ? "#38bdf8" : "#f472b6"}">${a._g ? "全域锁定" : "本角专属"}</span>
-                    <strong>@${esc(a.name)}</strong>
-                    <div class="muted" style="font-size:11px;margin-top:2px">${esc(a.tags)}</div>
-                  </div>
-                  <div class="tv-bar-wrap">
-                    ${!a._g ? `<button class="btn" style="padding:2px 6px" data-tp-anc-promote="${a._i}">升格全域</button>` : ""}
-                    <button class="btn" style="padding:2px 6px;color:#fda4af" data-tp-anc-del="${a._g ? "g" : "c"}:${a._i}">删</button>
-                  </div>
-                </div>`).join("") || `<div class="muted" style="font-size:12px">建档后，分镜提示词里的 <code>@角色名</code> 将自动展开为固定外貌词条，避免画风漂移。</div>`}
-            </div>
+        <div class="arc-panel-box">
+          <div class="arc-box-title">🪪 角色形象锁定卡（Persona Lock · @标记替换）</div>
+          <div class="tv-bar-wrap" style="margin:8px 0">
+            <input id="tpAncName" class="tv-input" style="width:110px" placeholder="角色代号" />
+            <input id="tpAncTags" class="tv-input" style="flex:1" placeholder="固定英文外貌词条（发色/瞳色/服饰）" />
+            <button class="btn pri" id="tpAddAnc">+ 锁定</button>
+          </div>
+          <div style="display:grid;gap:6px;max-height:260px;overflow-y:auto">
+            ${allAnchors.map((a) => `
+              <div class="tv-ledger-item tv-bar-wrap" style="justify-content:space-between">
+                <div style="min-width:0;flex:1">
+                  <span class="tv-tag" style="color:${a._g ? "#38bdf8" : "#f472b6"}">${a._g ? "全域锁定" : "本角专属"}</span>
+                  <strong>@${esc(a.name)}</strong>
+                  <div class="muted" style="font-size:11px;margin-top:2px">${esc(a.tags)}</div>
+                </div>
+                <div class="tv-bar-wrap">
+                  ${!a._g ? `<button class="btn" style="padding:2px 6px" data-tp-anc-promote="${a._i}">升格全域</button>` : ""}
+                  <button class="btn" style="padding:2px 6px;color:#fda4af" data-tp-anc-del="${a._g ? "g" : "c"}:${a._i}">删</button>
+                </div>
+              </div>`).join("") || `<div class="muted" style="font-size:12px">建档后，分镜提示词里的 <code>@角色名</code> 将自动展开为固定外貌词条，避免画风漂移。</div>`}
           </div>
         </div>
       </div>
@@ -614,7 +588,10 @@
             <div class="arc-box-title">◈ 星忆档案 · Arcana Vault 记忆中枢</div>
             <div class="muted" style="font-size:12px;margin-top:3px">原创五维结构：时间轴与卷宗 · 人物与羁绊 · 四象限世界账簿 · 向量检索 · 模型路由</div>
           </div>
-          <button class="btn pri" id="tpGotoMemory">进入「星忆档案」完整工作台 →</button>
+          <div class="tv-bar-wrap" style="gap:6px">
+            <button type="button" class="btn sm" data-tv-go-settings="engines">🚀 去酒馆设置启动向量引擎 →</button>
+            <button class="btn pri" id="tpGotoMemory">进入「星忆档案」完整工作台 →</button>
+          </div>
         </div>
         <div class="tv-grid-4" style="margin-bottom:12px">
           <div class="tv-ledger-item"><div class="muted" style="font-size:11px">时间轴卷宗</div><strong style="font-size:18px;color:#38bdf8">${mem.summaries?.length || 0}</strong></div>
@@ -823,6 +800,10 @@
       b.onclick = () => { window.TavernEngine?.deleteVar(b.dataset.tpDelvar); app().rerender?.(); };
     });
 
+    root.querySelector("#tpPaintAuto")?.addEventListener("change", async (e) => {
+      await app().saveStatePatch?.({ painter: { autoIllustrate: !!e.target.checked } });
+      app().showToast?.(`自动分镜配图已${e.target.checked ? "开启" : "关闭"}`, "ok");
+    });
     // 星绘工坊
     root.querySelectorAll("[data-tp-chan]").forEach((b) => {
       b.onclick = async () => {
