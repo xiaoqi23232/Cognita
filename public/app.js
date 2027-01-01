@@ -541,7 +541,7 @@ const NAV = [
   { id: "tavern_settings", label: "酒馆设置", icon: "settings" },
   { id: "cognita", label: "养鱼", icon: "bolt" },
   { id: "cognita_brain", label: "智脑内核", icon: "overview" },
-  { id: "cognita_chat", label: "聊天与手机", icon: "models" },
+  { id: "cognita_chat", label: "🌍 世界", icon: "models" },
   { id: "cognita_memory", label: "三层记忆", icon: "logs" },
   { id: "cognita_graph", label: "3D 图谱", icon: "layers" },
   { id: "cognita_emotion", label: "情绪七轴", icon: "shield" },
@@ -549,6 +549,10 @@ const NAV = [
   { id: "cognita_skills", label: "技能与学习", icon: "gear2" },
   { id: "cognita_bridge", label: "桥接与语音", icon: "bolt" },
   { id: "cognita_settings", label: "核配置", icon: "settings" },
+  { id: "play", label: "一起PLAY", icon: "bolt" },
+  { id: "play_skills", label: "技能书", icon: "gear2" },
+  { id: "play_memory", label: "游戏记忆", icon: "logs" },
+  { id: "play_voice", label: "语音设置", icon: "bolt" },
 ];
 
 const NAV_GROUPS = [
@@ -584,7 +588,7 @@ const NAV_GROUPS = [
     icon: "bolt",
     children: [
       { id: "cognita_brain", label: "智脑内核", icon: "overview" },
-      { id: "cognita_chat", label: "聊天与手机", icon: "models" },
+      { id: "cognita_chat", label: "🌍 世界", icon: "models" },
       { id: "cognita_memory", label: "三层记忆", icon: "logs" },
       { id: "cognita_graph", label: "3D 图谱", icon: "layers" },
       { id: "cognita_emotion", label: "情绪七轴", icon: "shield" },
@@ -592,6 +596,17 @@ const NAV_GROUPS = [
       { id: "cognita_skills", label: "技能与学习", icon: "gear2" },
       { id: "cognita_bridge", label: "桥接与语音", icon: "bolt" },
       { id: "cognita_settings", label: "核配置", icon: "settings" },
+    ],
+  },
+  {
+    id: "play",
+    label: "一起PLAY",
+    title: "一起PLAY · 游戏陪玩",
+    icon: "bolt",
+    children: [
+      { id: "play_skills", label: "技能书", icon: "gear2" },
+      { id: "play_memory", label: "游戏记忆", icon: "logs" },
+      { id: "play_voice", label: "语音设置", icon: "bolt" },
     ],
   },
 ];
@@ -645,7 +660,9 @@ function renderNav() {
 
   const mode = String(state.view || "").startsWith("tavern")
     ? "tavern"
-    : (String(state.view || "").startsWith("cognita") ? "cognita" : "home");
+    : (String(state.view || "").startsWith("cognita")
+      ? "cognita"
+      : (String(state.view || "").startsWith("play") ? "play" : "home"));
 
   const activeGroupId = mode === "home" ? "overview" : mode;
   state.navOpen[activeGroupId] = true;
@@ -653,7 +670,7 @@ function renderNav() {
   if (nav.dataset.railMode !== mode || !nav.querySelector(".rail-accordion")) {
     nav.dataset.railMode = mode;
     const g = NAV_GROUPS.find((x) => x.id === activeGroupId) || NAV_GROUPS[0];
-    const gIdx = mode === "home" ? "01" : (mode === "tavern" ? "02" : "03");
+    const gIdx = mode === "home" ? "01" : (mode === "tavern" ? "02" : (mode === "cognita" ? "03" : "04"));
 
     if (mode === "home") {
       nav.innerHTML = `
@@ -708,8 +725,12 @@ function renderNav() {
         </div>
       `;
     } else {
-      const otherRealm = mode === "tavern" ? { id: "cognita", label: "🐋 切到养鱼", cls: "is-cognita" } : { id: "tavern", label: "🃏 切到酒馆", cls: "is-tavern" };
-      const realmBadge = mode === "tavern" ? "ARCANA // 酒馆" : "CORE // 养鱼";
+      const otherRealms = mode === "tavern"
+        ? [{ id: "cognita", label: "🐋 切到养鱼", cls: "is-cognita" }, { id: "play", label: "🎮 一起PLAY", cls: "is-play" }]
+        : (mode === "cognita"
+          ? [{ id: "play", label: "🎮 一起PLAY", cls: "is-play" }, { id: "tavern", label: "🃏 切到酒馆", cls: "is-tavern" }]
+          : [{ id: "cognita", label: "🐋 切到养鱼", cls: "is-cognita" }, { id: "tavern", label: "🃏 切到酒馆", cls: "is-tavern" }]);
+      const realmBadge = mode === "tavern" ? "ARCANA // 酒馆" : (mode === "cognita" ? "CORE // 养鱼" : "PLAY // 一起PLAY");
       nav.innerHTML = `
         <button type="button" class="rail-return-btn" data-return-home="1" title="返回主界面总览（伴随折光归位动画）">
           <span class="rail-ret-arrow">◀</span>
@@ -740,7 +761,7 @@ function renderNav() {
           </div>
         </div>
         <div class="rail-lower-deck">
-          <button type="button" class="rail-realm-switch ${otherRealm.cls}" data-enter-realm="${otherRealm.id}">${otherRealm.label}</button>
+          ${otherRealms.map((r) => `<button type="button" class="rail-realm-switch ${r.cls}" data-enter-realm="${r.id}">${r.label}</button>`).join("")}
           <div class="rail-crest-strip">${realmBadge}</div>
         </div>
       `;
@@ -786,8 +807,8 @@ function go(id, evt = null) {
   }
 
   const prevView = state.view;
-  const prevRealm = String(prevView || "").startsWith("tavern") ? "tavern" : (String(prevView || "").startsWith("cognita") ? "cognita" : "home");
-  const nextRealm = String(id || "").startsWith("tavern") ? "tavern" : (String(id || "").startsWith("cognita") ? "cognita" : "home");
+  const prevRealm = String(prevView || "").startsWith("tavern") ? "tavern" : (String(prevView || "").startsWith("cognita") ? "cognita" : (String(prevView || "").startsWith("play") ? "play" : "home"));
+  const nextRealm = String(id || "").startsWith("tavern") ? "tavern" : (String(id || "").startsWith("cognita") ? "cognita" : (String(id || "").startsWith("play") ? "play" : "home"));
   const isEnteringRealmPortal = nextRealm !== "home" && prevRealm !== nextRealm;
   const isReturningHome = nextRealm === "home" && prevRealm !== "home";
 
@@ -800,7 +821,7 @@ function go(id, evt = null) {
   if (state.view === "cognita_graph" && id !== "cognita_graph") window.CognitaGraph?.unmount?.();
 
   state.view = id;
-  if (id === "cognita" || id === "tavern") {
+  if (id === "cognita" || id === "tavern" || id === "play") {
     state.navOpen[id] = true;
     saveNavOpen();
   }
@@ -875,7 +896,7 @@ async function loadContext() {
 function renderTop() {
   const s = state.status;
   const meta = NAV.find((n) => n.id === state.view) || {};
-  const tvTitle = window.TavernModule?.titles?.[state.view] || window.CognitaModule?.titles?.[state.view];
+  const tvTitle = window.TavernModule?.titles?.[state.view] || window.CognitaModule?.titles?.[state.view] || window.PlayModule?.titles?.[state.view];
   $("#pageTitle").textContent = tvTitle || meta.label || "";
   const sub = SUBTITLES[state.view];
   $("#pageSub").textContent = typeof sub === "function" ? sub() : sub || "";
@@ -2895,12 +2916,14 @@ function render() {
   const v = $("#view");
   // 只有「切页面」才播入场动画，普通刷新（翻页、轮询）不播，避免闪
   const animate = state.animKey !== state.lastAnimKey;
-  const viewFn = VIEWS[state.view] || window.TavernModule?.views?.[state.view] || window.CognitaModule?.views?.[state.view] || viewOverview;
+  const viewFn = VIEWS[state.view] || window.TavernModule?.views?.[state.view] || window.CognitaModule?.views?.[state.view] || window.PlayModule?.views?.[state.view] || viewOverview;
   v.innerHTML = viewFn();
   if (String(state.view).startsWith("tavern")) {
     window.TavernModule?.onAfterRender?.(state.view, v);
   } else if (String(state.view).startsWith("cognita")) {
     window.CognitaModule?.onAfterRender?.(state.view, v);
+  } else if (String(state.view).startsWith("play")) {
+    window.PlayModule?.onAfterRender?.(state.view, v);
   }
   const hasFx = v.hasAttribute("data-fx") || window.__G01_TRANSITIONING__;
   v.classList.toggle("anim", animate && !hasFx);
@@ -3506,6 +3529,11 @@ async function handleClick(e) {
 
   if (id === "btnRefresh") {
     await refreshLive(true);
+    if (String(state.view || "").startsWith("cognita")) {
+      await window.CognitaModule?.refreshCurrentView?.(state.view, { silent: false });
+    } else if (String(state.view || "").startsWith("play")) {
+      await window.PlayModule?.refreshCurrentView?.();
+    }
     return toast("已刷新", "ok");
   }
 
@@ -4145,7 +4173,7 @@ async function doStop() {
       <div class="kv">
         <div class="k">方式一</div><div class="v">双击中转站目录里的 <code>start.cmd</code></div>
         <div class="k">方式二</div><div class="v">运行 <code>install-autostart.cmd</code> 恢复后台自启</div>
-        <div class="k">目录</div><div class="v"><code>当前运行目录</code></div>
+        <div class="k">目录</div><div class="v"><code>E:\\AI\\mc1\\1\\opencode-relay</code></div>
       </div>
       <button class="btn primary" id="btnRetry" style="margin-top:16px">我已启动，重新连接</button>
     </div>`;

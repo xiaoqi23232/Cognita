@@ -9,7 +9,12 @@ data/
 logs/
 *.log
 *.bak
+*.bak.js
 probe-*.txt
+
+# Local handoff notes & large promotional videos
+HANDOFF.md
+bilibili-promo/
 
 # Desktop WebView2 build artifacts & browser profile cache
 desktop/bin/

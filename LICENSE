@@ -1,21 +1,25 @@
-MIT License
+Cognita Non-Commercial License (CC BY-NC-SA 4.0 Inspired)
 
-Copyright (c) 2026 xiaoqi23232
+Copyright (c) 2026-2027 xiaoqi23232
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本项目（Cognita / OpenCode Go 中转站及配套工作台源码、界面、脚本与文档）仅限个人学习、
+研究、技术交流与非商业性质的本地自用。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+一、允许的行为（Permitted Uses）
+1. 免费下载、部署、运行本项目用于个人本地学习、技术研究与个人非商业娱乐体验。
+2. 在保留原作者署名（xiaoqi23232）及原项目仓库链接（https://github.com/xiaoqi23232/Cognita）
+   的前提下，进行非商业性的二次修改与学习分享，且衍生作品必须继续遵循本非商业许可协议。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+二、禁止的行为（Prohibited Commercial Uses）
+未经著作权人（xiaoqi23232）明确书面授权，严禁任何个人或组织将本项目（全部或部分代码、
+打包程序、界面设计、技能书或文档）用于以下商业或变相盈利用途：
+1. 直接或间接打包售卖、收费分发、积分/会员门槛下载或网盘引流售卖；
+2. 提供付费代搭建、商业定制部署、收费 SaaS / 商业 API 托管或收费机器人服务；
+3. 去除原作者署名、冒充原创发布或集成至闭源商业产品中。
+
+三、第三方声明与免责条款（Disclaimer）
+1. 本项目提及的第三方模型接口、开源协议、游戏名称或二次元同人设定版权归各自权利人所有，
+   本项目不提供任何第三方付费服务破解或代购。
+2. 使用者应自行遵守当地法律法规及所接入第三方 API / 平台的服务条款。
+3. 本软件按“现状”（AS IS）提供，不作任何明示或暗示的担保；因使用或滥用本项目产生的
+   任何直接或间接风险与责任均由使用者自行承担。

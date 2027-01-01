@@ -125,6 +125,18 @@
               <span class="g01-pc-arrow">❯❯</span>
             </span>
           </button>
+          <button type="button" id="g01PortalPlay" class="g01-portal-card is-play" title="一起PLAY · 打开独立游戏陪玩空间与专属技能书">
+            <span class="g01-pc-edge" aria-hidden="true"></span>
+            <span class="g01-pc-inner">
+              <span class="g01-pc-icon">🎮</span>
+              <span class="g01-pc-copy">
+                <span class="g01-pc-kicker">PLAY // 04</span>
+                <span class="g01-pc-title">一起PLAY</span>
+                <span class="g01-pc-sub">陪玩 · 技能书 · 语音</span>
+              </span>
+              <span class="g01-pc-arrow">❯❯</span>
+            </span>
+          </button>
         </div>
       `;
 
@@ -138,6 +150,12 @@
       if (cgBtn) {
         cgBtn.addEventListener("click", (ev) => {
           window.__RELAY_BRIDGE__?.enterRealmPortal?.("cognita", ev);
+        });
+      }
+      const playBtn = this.container.querySelector("#g01PortalPlay");
+      if (playBtn) {
+        playBtn.addEventListener("click", (ev) => {
+          window.__RELAY_BRIDGE__?.enterRealmPortal?.("play", ev);
         });
       }
 

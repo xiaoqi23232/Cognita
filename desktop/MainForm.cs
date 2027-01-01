@@ -35,7 +35,7 @@ internal sealed class MainForm : Form
     {
         _runtime = runtime;
 
-        Text = "Cognita";
+        Text = "OpenCode Go 中转站";
         BackColor = Color.FromArgb(7, 11, 22);
         MinimumSize = new Size(960, 620);
         Size = new Size(1280, 820);
@@ -79,7 +79,7 @@ internal sealed class MainForm : Form
         _loadingPanel.Dock = DockStyle.Fill;
         _loadingPanel.BackColor = Color.FromArgb(7, 11, 22);
 
-        _loadingLabel.Text = "正在连接 Cognita 本地服务…";
+        _loadingLabel.Text = "正在连接 OpenCode Go 中转站…";
         _loadingLabel.ForeColor = Color.FromArgb(203, 213, 225);
         _loadingLabel.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular);
         _loadingLabel.AutoSize = false;
@@ -100,7 +100,7 @@ internal sealed class MainForm : Form
 
     private void SetupTrayIcon()
     {
-        _trayIcon.Text = $"Cognita (:{_runtime.Port})";
+        _trayIcon.Text = $"OpenCode Go 中转站 (:{_runtime.Port})";
         _trayIcon.Icon = Icon ?? SystemIcons.Application;
         _trayIcon.Visible = true;
 
@@ -456,7 +456,7 @@ internal sealed class MainForm : Form
                 _shownTrayTip = true;
                 _trayIcon.ShowBalloonTip(
                     2500,
-                    "Cognita",
+                    "OpenCode Go 中转站",
                     "窗口已最小化到系统托盘，后台中转服务仍在运行。",
                     ToolTipIcon.Info);
             }

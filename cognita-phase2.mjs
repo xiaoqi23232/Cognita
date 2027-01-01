@@ -10,7 +10,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 
 function safeId(s) {
   return String(s || "").replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5]/g, "_").slice(0, 64);
@@ -90,6 +90,8 @@ export function createCognitaPhase2(ctx) {
     callFastLlm,
   } = ctx;
   let lastReflectAt = 0;
+  let lastAutoAuditAt = 0;
+  let lastRecheckAt = 0;
 
   const activeSkillsDir = path.join(cognitaDir, "skills", "active");
   const supersededSkillsDir = path.join(cognitaDir, "skills", "superseded");
@@ -534,14 +536,33 @@ export function createCognitaPhase2(ctx) {
     ensurePhase2Dirs();
     const items = loadJson(learnFile, []);
     const anti = loadJson(antiFile, []);
-    const pending = items.filter((x) => x.status === "pending");
+    // Left column shows both pending candidates and disabled rules returned from the right column
+    const pending = items.filter((x) => x.status === "pending" || x.status === "disabled");
+    const disabled = items.filter((x) => x.status === "disabled");
     const approved = items.filter((x) => x.status === "approved");
     const rejected = items.filter((x) => x.status === "rejected");
     const decided = approved.length + rejected.length;
     const approveRate = decided >= 5 ? Math.round((approved.length / decided) * 100) : 0;
     const driftWarn = decided >= 5 && approveRate > 90;
     const pr = getPromptRules();
-    return { ok: true, pending, approved, rejected, antiExamples: anti.slice(-30).reverse(), antiCount: anti.length, marksCount: readMarks(200).length, approveRate, driftWarn, lastReflectAt, approvedRules: pr.approvedRules, antiRules: pr.antiRules, promptBlock: pr.promptBlock };
+    return {
+      ok: true,
+      pending,
+      disabled,
+      approved,
+      rejected,
+      antiExamples: anti.slice(-30).reverse(),
+      antiCount: anti.length,
+      marksCount: readMarks(200).length,
+      approveRate,
+      driftWarn,
+      lastReflectAt,
+      lastAutoAuditAt,
+      lastRecheckAt,
+      approvedRules: pr.approvedRules,
+      antiRules: pr.antiRules,
+      promptBlock: pr.promptBlock,
+    };
   }
 
   function reflectLearn() {
@@ -603,20 +624,22 @@ export function createCognitaPhase2(ctx) {
     return { added, ...listLearn() };
   }
 
-  function approveLearn(cid) {
+  function approveLearn(cid, { reviewedBy = "owner", reason = "" } = {}) {
     const items = loadJson(learnFile, []);
     const it = items.find((x) => x.cid === cid);
     if (!it) return { ok: false, error: "候选不存在" };
     it.status = "approved";
+    it.reviewedBy = reviewedBy;
+    if (reason) it.reason = String(reason).slice(0, 80);
     it.decidedAt = Date.now();
     saveJson(learnFile, items);
 
     if (it.beliefId && getBeliefs && saveBeliefs) {
       const bl = getBeliefs();
       const b = bl.find((x) => (x.bid || x.id) === it.beliefId);
-      if (b) { b.status = "active"; b.reviewedBy = "owner"; saveBeliefs(bl); }
+      if (b) { b.status = "active"; b.reviewedBy = reviewedBy; saveBeliefs(bl); }
     }
-    auditLog("learn_approve", cid, "approve", it.text.slice(0, 60));
+    auditLog("learn_approve", cid, reviewedBy === "ai-auto" ? "ai_approve" : "approve", it.text.slice(0, 60));
     return { ok: true, item: it };
   }
 
@@ -680,6 +703,256 @@ export function createCognitaPhase2(ctx) {
     }
   }
 
+  function parseLooseJson(rawText) {
+    const clean = String(rawText || "").replace(/```(?:json)?/gi, "").trim();
+    const m = clean.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const body = m[0];
+    try { return JSON.parse(body); } catch {}
+    try {
+      const fixed = body
+        .replace(/,\s*([}\]])/g, "$1")
+        .replace(/[\u201c\u201d]/g, "'");
+      return JSON.parse(fixed);
+    } catch {}
+    // Fallback regex extractor for approve/reject/disable/rewrite arrays
+    const grabSection = (key) => {
+      const sm = body.match(new RegExp(`"${key}"\\s*:\\s*\\[([\\s\\S]*?)\\]`));
+      if (!sm) return [];
+      const arr = [];
+      if (key === "rewrite") {
+        const re = /"cid"\s*:\s*"([^"]+)"[^}]*?"newText"\s*:\s*"([^"]+)"(?:[^}]*?"reason"\s*:\s*"([^"]*)")?/g;
+        let im;
+        while ((im = re.exec(sm[1])) !== null) arr.push({ cid: im[1], newText: im[2], reason: im[3] || "" });
+      } else {
+        const re = /"cid"\s*:\s*"([^"]+)"[^}]*?"reason"\s*:\s*"([^"]*)"/g;
+        let im;
+        while ((im = re.exec(sm[1])) !== null) arr.push({ cid: im[1], reason: im[2] });
+      }
+      return arr;
+    };
+    const approve = grabSection("approve");
+    const reject = grabSection("reject");
+    const disable = grabSection("disable");
+    const rewrite = grabSection("rewrite");
+    if (approve.length || reject.length || disable.length || rewrite.length) {
+      return { approve, reject, disable, rewrite, note: "" };
+    }
+    return null;
+  }
+
+  async function autoAuditLearn() {
+    ensurePhase2Dirs();
+    if (!callFastLlm) return { ok: false, error: "AI 审核模型未就绪", ...listLearn() };
+    const items = loadJson(learnFile, []);
+    // Only auto-review fresh pending items (respect manually disabled items!)
+    const pending = items.filter((x) => x.status === "pending").slice(0, 12);
+    lastAutoAuditAt = Date.now();
+    if (!pending.length) {
+      return { ok: true, reviewed: 0, approved: 0, rejected: 0, text: "学习反思初审完成：当前无待审核候选", ...listLearn() };
+    }
+    const approvedList = items.filter((x) => x.status === "approved").slice(0, 16).map((x) => `- ${x.text}`).join("\n") || "（暂无）";
+    const anti = loadJson(antiFile, []);
+    const antiStr = anti.slice(-15).map((a) => `- ${a.text}（${a.reason || ""}）`).join("\n") || "（暂无）";
+    const candStr = pending.map((c, i) => `${i + 1}. [${c.cid}] (${c.kind || "style"}) ${c.text}`).join("\n");
+    try {
+      const out = await callFastLlm([
+        { role: "system", content: "你是 AI 伴侣「小鲸鱼」的学习反思回路全自动审核员（使用 fast 模型）。逐条审核左侧【待审核候选规则】：\n1. approve（通过移到右侧生效）：具体、实用、贴合软萌/病娇双面反差人设或主人真实喜好，且不与已有生效规则重复、不违背反例红线。\n2. dismiss（仅丢弃归档，绝不写入禁止红线）：与已有生效规则重复/冗余，或属于临时一次性安排（如今晚几点做什么、正在修某个Bug）——这类并非学歪，千万别当成禁止红线！\n3. reject（真正学歪/违背人设/令人反感，写入禁止反例红线）：只有明显学歪、模板化说教、违背人设或触碰反例红线的才放入 reject。\n严格只输出一行合法 JSON（字符串内禁止出现英文双引号）：{\"approve\":[{\"cid\":\"...\",\"reason\":\"12字内理由\"}],\"dismiss\":[{\"cid\":\"...\",\"reason\":\"12字内重复或临时原因\"}],\"reject\":[{\"cid\":\"...\",\"reason\":\"12字内学歪原因\"}],\"note\":\"一句总结\"}" },
+        { role: "user", content: `【右侧已生效规则】\n${approvedList}\n\n【反例回收站红线】\n${antiStr}\n\n【左侧待审核候选】\n${candStr}` },
+      ], { maxTokens: 1200, lowThinking: true, json: true, tier: "learn_audit" });
+      const parsed = parseLooseJson(out?.content);
+      let approved = 0, rejected = 0, dismissed = 0;
+      if (parsed) {
+        const now = Date.now();
+        const isBenignDropReason = (reason) => /(重复|冗余|临时|一次性|过期|短期|过时)/.test(String(reason || ""));
+        for (const a of (parsed.approve || [])) {
+          const it = items.find((x) => x.cid === a.cid && x.status === "pending");
+          if (!it) continue;
+          it.status = "approved";
+          it.reviewedBy = "ai-auto";
+          it.reason = String(a.reason || "AI 自动通过").slice(0, 80);
+          it.decidedAt = now;
+          if (it.beliefId && getBeliefs && saveBeliefs) {
+            const bl = getBeliefs();
+            const b = bl.find((x) => (x.bid || x.id) === it.beliefId);
+            if (b && b.status === "pending") { b.status = "active"; b.reviewedBy = "ai-auto-learn"; saveBeliefs(bl); }
+          }
+          approved++;
+        }
+        for (const dm of (parsed.dismiss || [])) {
+          const it = items.find((x) => x.cid === dm.cid && x.status === "pending");
+          if (!it) continue;
+          const cleanReason = String(dm.reason || "重复或临时内容自动过滤").trim().slice(0, 80);
+          it.status = "rejected";
+          it.reviewedBy = "ai-auto-dismiss";
+          it.reason = cleanReason;
+          it.decidedAt = now;
+          if (it.beliefId && getBeliefs && saveBeliefs) {
+            const bl = getBeliefs();
+            const b = bl.find((x) => (x.bid || x.id) === it.beliefId);
+            if (b && b.status === "pending") { b.status = "superseded"; b.note = cleanReason; b.reviewedBy = "ai-auto-learn"; saveBeliefs(bl); }
+          }
+          dismissed++;
+        }
+        for (const r of (parsed.reject || [])) {
+          const it = items.find((x) => x.cid === r.cid && x.status === "pending");
+          if (!it) continue;
+          const cleanReason = String(r.reason || "AI 自动审核否决").trim().slice(0, 80);
+          const benign = isBenignDropReason(cleanReason);
+          it.status = "rejected";
+          it.reviewedBy = benign ? "ai-auto-dismiss" : "ai-auto";
+          it.reason = cleanReason;
+          it.decidedAt = now;
+          // NEVER pollute anti-examples ("禁止红线") with benign duplicates or temporary items!
+          if (!benign && !anti.some((a) => a.text === it.text)) {
+            anti.push({ text: it.text, reason: `AI自动否决：${cleanReason}`, at: now, by: "ai" });
+          }
+          if (it.beliefId && getBeliefs && saveBeliefs) {
+            const bl = getBeliefs();
+            const b = bl.find((x) => (x.bid || x.id) === it.beliefId);
+            if (b && b.status === "pending") { b.status = "superseded"; b.note = cleanReason; b.reviewedBy = "ai-auto-learn"; saveBeliefs(bl); }
+          }
+          if (benign) dismissed++;
+          else rejected++;
+        }
+        if (approved || rejected || dismissed) {
+          saveJson(learnFile, items.slice(0, 300));
+          if (rejected) saveJson(antiFile, anti.slice(-300));
+        }
+        auditLog("learn", "ai_auto_audit", `reviewed:${pending.length},approved:${approved},dismissed:${dismissed},rejected:${rejected}`, "ok");
+        const msg = `AI 自动初审完成：审查 ${pending.length} 条 → 通过生效 ${approved} 条，过滤重复/临时 ${dismissed} 条，学歪进红线 ${rejected} 条。${parsed.note || ""}`;
+        return { ok: true, reviewed: pending.length, approved, dismissed, rejected, text: msg, ...listLearn() };
+      }
+      return { ok: true, reviewed: pending.length, approved: 0, rejected: 0, text: "AI 初审未返回有效决策", ...listLearn() };
+    } catch (e) {
+      return { ok: false, error: e.message, text: `AI 自动初审失败：${e.message}`, ...listLearn() };
+    }
+  }
+
+  async function recheckApprovedLearn() {
+    ensurePhase2Dirs();
+    if (!callFastLlm) return { ok: false, error: "AI 复检模型未就绪", ...listLearn() };
+    const items = loadJson(learnFile, []);
+    const approvedItems = items.filter((x) => x.status === "approved").slice(0, 20);
+    lastRecheckAt = Date.now();
+    if (!approvedItems.length) {
+      return { ok: true, checked: 0, disabled: 0, rejected: 0, text: "AI 后续复检完成：右侧暂无已生效规则", ...listLearn() };
+    }
+    const recentTurns = getRecentTurnsForReflect ? getRecentTurnsForReflect(24) : "";
+    const anti = loadJson(antiFile, []);
+    const antiStr = anti.slice(-15).map((a) => `- ${a.text}（${a.reason || ""}）`).join("\n") || "（暂无）";
+    const listStr = approvedItems.map((x, i) => `${i + 1}. [${x.cid}] (注入${x.injectCount || 0}次) ${x.text}`).join("\n");
+    try {
+      const out = await callFastLlm([
+        { role: "system", content: "你是 AI 伴侣学习规则的定期回炉复检员。对照【最近真实对话】与【反例红线】，检查右侧已生效规则：\n1. 仍然准确实用：默认保留不动。\n2. 【重点·融合改写 rewrite】：如果某条旧规则并非学歪，而是主人后来补充澄清、开玩笑反转或改口（例如之前说嫌脚酸让洗脚，后来澄清是开玩笑、不洗也喜欢），请放进 rewrite，把「前因 + 最新真实结论」融合成一句独立完整、不用翻旧账也能秒懂的 newText（严禁只写没头没尾的半截话，也不要把这类改口粗暴扔进回收站）。\n3. 过时/略僵硬待观察：放入 disable（自动停用退回左侧）。\n4. 明显学歪/触碰反例红线/重复冗余：放入 reject（否决进入反例回收站）。\n严格只输出一行合法 JSON（字符串内禁用英文双引号）：{\"rewrite\":[{\"cid\":\"...\",\"newText\":\"融合前因后果的完整新规则\",\"reason\":\"12字内演进说明\"}],\"disable\":[{\"cid\":\"...\",\"reason\":\"12字内停用原因\"}],\"reject\":[{\"cid\":\"...\",\"reason\":\"12字内否决原因\"}],\"note\":\"一句巡检结论\"}" },
+        { role: "user", content: `【反例红线】\n${antiStr}\n\n【最近真实对话】\n${String(recentTurns || "（暂无）").slice(0, 3200)}\n\n【当前右侧已生效规则】\n${listStr}` },
+      ], { maxTokens: 1200, lowThinking: true, json: true, tier: "learn_recheck" });
+      const parsed = parseLooseJson(out?.content);
+      let rewrittenCount = 0, disabledCount = 0, rejectedCount = 0;
+      if (parsed) {
+        const now = Date.now();
+        for (const rw of (parsed.rewrite || [])) {
+          const it = items.find((x) => x.cid === rw.cid && x.status === "approved");
+          const nextTxt = String(rw.newText || "").trim().slice(0, 120);
+          if (!it || nextTxt.length < 6 || nextTxt === it.text) continue;
+          const prevTxt = it.text;
+          it.prevText = prevTxt;
+          it.text = nextTxt;
+          it.reviewedBy = "ai-recheck-merge";
+          it.reason = `AI 融合前因后果改写：${String(rw.reason || "结合最新对话更新").slice(0, 60)}（原：${prevTxt.slice(0, 36)}）`;
+          it.decidedAt = now;
+          if (it.beliefId && getBeliefs && saveBeliefs) {
+            const bl = getBeliefs();
+            const b = bl.find((x) => (x.bid || x.id) === it.beliefId);
+            if (b && b.status === "active") {
+              b.predicate = nextTxt;
+              b.note = `已融合最新对话演进（原：${prevTxt.slice(0, 36)}）`;
+              b.updatedAt = now;
+              saveBeliefs(bl);
+            }
+          }
+          rewrittenCount++;
+        }
+        for (const d of (parsed.disable || [])) {
+          const it = items.find((x) => x.cid === d.cid && x.status === "approved");
+          if (!it) continue;
+          it.status = "disabled";
+          it.reviewedBy = "ai-recheck";
+          it.reason = `AI 复检停用：${String(d.reason || "暂不适用").slice(0, 60)}`;
+          it.decidedAt = now;
+          disabledCount++;
+        }
+        for (const r of (parsed.reject || [])) {
+          const it = items.find((x) => x.cid === r.cid && x.status === "approved");
+          if (!it) continue;
+          const cleanReason = String(r.reason || "AI 复检判定学歪/冲突").trim().slice(0, 70);
+          const benign = /(重复|冗余|临时|一次性|过期|短期|过时)/.test(cleanReason);
+          it.status = "rejected";
+          it.reviewedBy = benign ? "ai-recheck-dismiss" : "ai-recheck";
+          it.reason = cleanReason;
+          it.decidedAt = now;
+          if (!benign && !anti.some((a) => a.text === it.text)) {
+            anti.push({ text: it.text, reason: `AI复检否决：${cleanReason}`, at: now, by: "ai" });
+          }
+          rejectedCount++;
+        }
+        if (rewrittenCount || disabledCount || rejectedCount) {
+          saveJson(learnFile, items.slice(0, 300));
+          if (rejectedCount) saveJson(antiFile, anti.slice(-300));
+        }
+        auditLog("learn", "ai_recheck", `checked:${approvedItems.length},rewritten:${rewrittenCount},disabled:${disabledCount},rejected:${rejectedCount}`, "ok");
+        const msg = `AI 后续复检完成：检查 ${approvedItems.length} 条 → 融合改写 ${rewrittenCount} 条，停用退回左侧 ${disabledCount} 条，否决进回收站 ${rejectedCount} 条。${parsed.note || ""}`;
+        return { ok: true, checked: approvedItems.length, rewritten: rewrittenCount, disabled: disabledCount, rejected: rejectedCount, text: msg, ...listLearn() };
+      }
+      return { ok: true, checked: approvedItems.length, rewritten: 0, disabled: 0, rejected: 0, text: "AI 后续复检完成：全部规则保持生效", ...listLearn() };
+    } catch (e) {
+      return { ok: false, error: e.message, text: `AI 后续复检失败：${e.message}`, ...listLearn() };
+    }
+  }
+
+  function restoreAntiExample(text, { toLeft = true } = {}) {
+    ensurePhase2Dirs();
+    const target = String(text || "").trim();
+    if (!target) return { ok: false, error: "缺少待恢复的反例文本" };
+    const anti = loadJson(antiFile, []);
+    const nextAnti = anti.filter((a) => String(a.text || "").trim() !== target);
+    const removedAnti = anti.length - nextAnti.length;
+    saveJson(antiFile, nextAnti);
+
+    const items = loadJson(learnFile, []);
+    const now = Date.now();
+    let restoredItem = items.find((x) => String(x.text || "").trim() === target);
+    if (toLeft) {
+      if (restoredItem) {
+        restoredItem.status = "pending";
+        restoredItem.reviewedBy = "owner-restore";
+        restoredItem.reason = "已从反例回收站捞回左侧待审";
+        restoredItem.decidedAt = now;
+      } else {
+        restoredItem = {
+          cid: `c_${now.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: "style",
+          text: target,
+          evidence: ["restored-from-bin"],
+          status: "pending",
+          reviewedBy: "owner-restore",
+          reason: "已从反例回收站捞回左侧待审",
+          createdAt: now,
+          decidedAt: now,
+        };
+        items.unshift(restoredItem);
+      }
+      saveJson(learnFile, items.slice(0, 300));
+      auditLog("learn", "anti_restore_left", target.slice(0, 50), "ok");
+      return { ok: true, removedAnti, item: restoredItem, text: "已从回收站捞回左侧待审区", ...listLearn() };
+    } else {
+      const cleanedItems = items.filter((x) => !(String(x.text || "").trim() === target && x.status === "rejected"));
+      saveJson(learnFile, cleanedItems);
+      auditLog("learn", "anti_delete", target.slice(0, 50), "ok");
+      return { ok: true, removedAnti, text: "已从反例回收站彻底移除该条红线", ...listLearn() };
+    }
+  }
+
   function revokeLearn(cid, { toAnti = false, reason = "" } = {}) {
     const items = loadJson(learnFile, []);
     const it = items.find((x) => x.cid === cid);
@@ -687,6 +960,7 @@ export function createCognitaPhase2(ctx) {
     if (toAnti) {
       const cleanReason = String(reason || "主人撤回并拉黑").trim();
       it.status = "rejected";
+      it.reviewedBy = "owner";
       it.reason = cleanReason;
       it.decidedAt = Date.now();
       const anti = loadJson(antiFile, []);
@@ -697,6 +971,8 @@ export function createCognitaPhase2(ctx) {
       auditLog("learn_revoke_anti", cid, "to_anti", cleanReason);
     } else {
       it.status = "disabled";
+      it.reviewedBy = "owner";
+      it.reason = "已手动停用（退回左侧，可随时重新通过或否决）";
       it.decidedAt = Date.now();
       auditLog("learn_disable", cid, "disable", it.text.slice(0, 50));
     }
@@ -785,7 +1061,7 @@ export function createCognitaPhase2(ctx) {
     const qq = readSettings().qq || {};
     const direct = String(qq.wsUrl || "").trim();
     if (direct) return { url: direct, token: String(qq.accessToken || "").trim(), source: "config" };
-    const snowDir = String(qq.snowDir || "").trim();
+    const snowDir = String(qq.snowDir || "F:\\DSH\\QQai\\SnowLuma2").trim();
     try {
       const cfgDir = path.join(snowDir, "config");
       const files = fs.readdirSync(cfgDir).filter((f) => /^onebot_.*\.json$/.test(f));
@@ -856,7 +1132,28 @@ export function createCognitaPhase2(ctx) {
       return true;
     } catch { return false; }
   }
-  const bridgeSendImage = bridgeSendSticker;
+  function bridgeSendImage(type, targetId, filePath) {
+    if (!bridge.ws || bridge.ws.readyState !== 1 || !filePath || !fs.existsSync(filePath)) return false;
+    try {
+      const b64 = fs.readFileSync(filePath).toString("base64");
+      // Strictly send as regular QQ Photo/Image (sub_type: 0 / subType: 0) — NEVER sticker!
+      const seg = {
+        type: "image",
+        data: {
+          file: `base64://${b64}`,
+          sub_type: 0,
+          subType: 0,
+          summary: "[图片]",
+        },
+      };
+      const params = type === "group"
+        ? { message_type: "group", group_id: Number(targetId), message: [seg] }
+        : { message_type: "private", user_id: Number(targetId), message: [seg] };
+      bridge.ws.send(JSON.stringify({ action: "send_msg", params, echo: `cg_img_${Date.now()}` }));
+      bridge.sent++;
+      return true;
+    } catch { return false; }
+  }
 
   function bridgeSendVoice(type, targetId, audioBuf) {
     if (!bridge.ws || bridge.ws.readyState !== 1 || !audioBuf || !audioBuf.length) return false;
@@ -879,6 +1176,10 @@ export function createCognitaPhase2(ctx) {
     enqueueSession(session, async () => {
       try {
         const res = await runBrainTurn({ session, text: rawMsg, author, channel: "qq", images });
+        if (res?.agyTakeover || res?.deferred) {
+          bLog(`AGY 接管中：已收录 ${session} 消息，等待 Antigravity MCP 回复`);
+          return;
+        }
         const chunks = res.chunks?.length ? res.chunks : [res.reply];
         const stNow = readSettings();
         const qqCfg = stNow.qq || {};
@@ -1107,6 +1408,7 @@ export function createCognitaPhase2(ctx) {
     }
 
     const session = type === "group" ? `group:${gid}` : `private:${uid}`;
+    const targetId = type === "group" ? gid : uid;
     const isOwnerPrivate = type === "private" && uid === String(qq.ownerQQ || "");
     const authorName = ev.sender?.nickname || uid;
 
@@ -1242,7 +1544,7 @@ export function createCognitaPhase2(ctx) {
 
   function serviceDefs() {
     const qq = readSettings().qq || {};
-    const snowDir = String(qq.snowDir || "").trim();
+    const snowDir = String(qq.snowDir || "F:\\DSH\\QQai\\SnowLuma2").trim();
     const modelsDir = path.join(externalSrc, "models");
     const embedDir = path.join(modelsDir, "记忆", "surfcore-embedding-runtime");
     const ttsDir = path.join(modelsDir, "breeze-TTS2");
@@ -1351,14 +1653,48 @@ export function createCognitaPhase2(ctx) {
     }
   }
 
-  function serviceStop(id) {
-    const p = procs.get(id);
-    if (!p?.pid) return { ok: false, error: "该服务非当前页面拉起或已停止" };
+  function findListeningPidsByPort(port) {
+    const pNum = Number(port || 0);
+    if (!pNum) return [];
     try {
-      spawn("taskkill", ["/PID", String(p.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      const out = execFileSync("netstat", ["-ano", "-p", "tcp"], { windowsHide: true, encoding: "utf8", timeout: 4000 });
+      const pids = new Set();
+      const re = new RegExp(`:${pNum}\\s+[^\\s]+\\s+LISTENING\\s+(\\d+)`, "i");
+      for (const line of out.split(/\r?\n/)) {
+        const m = line.match(re);
+        if (m) {
+          const pid = Number(m[1]);
+          if (pid > 4 && pid !== process.pid) pids.add(pid);
+        }
+      }
+      return [...pids];
+    } catch {
+      return [];
+    }
+  }
+
+  function serviceStop(id) {
+    const defs = serviceDefs();
+    const d = defs[id];
+    if (!d) return { ok: false, error: "未知服务" };
+    const p = procs.get(id);
+    const pids = new Set();
+    if (p?.pid && p.pid > 4 && p.pid !== process.pid) pids.add(Number(p.pid));
+    for (const pid of findListeningPidsByPort(d.port)) pids.add(pid);
+    if (!pids.size) return { ok: false, error: `${d.name} 当前未运行` };
+    try {
+      if (id === "snowluma") {
+        try { bridgeStop(); } catch {}
+      }
+      for (const pid of pids) {
+        try {
+          execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5000 });
+        } catch {}
+      }
       procs.delete(id);
-      auditLog("service", "stop", `${id} (PID ${p.pid})`, "ok");
-      return { ok: true, text: `已停止 ${id}` };
+      const pidStr = [...pids].join(",");
+      auditLog("service", "stop", `${id} (PID ${pidStr})`, "ok");
+      return { ok: true, pids: [...pids], text: `已停止 ${d.name} (PID ${pidStr})` };
     } catch (e) {
       return { ok: false, error: e.message };
     }
@@ -1372,10 +1708,36 @@ export function createCognitaPhase2(ctx) {
     return { ok: true, text: `已打开 ${target}` };
   }
 
+  function fixStreamingWavHeader(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 44) return buf;
+    if (buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") return buf;
+    const out = Buffer.from(buf);
+    const riffSize = out.readUInt32LE(4);
+    if (riffSize === 0xffffffff || riffSize === 0 || riffSize > out.length - 8) {
+      out.writeUInt32LE(Math.max(0, out.length - 8), 4);
+    }
+    let off = 12;
+    while (off + 8 <= out.length) {
+      const id = out.toString("ascii", off, off + 4);
+      const sz = out.readUInt32LE(off + 4);
+      if (id === "data") {
+        if (sz === 0xffffffff || sz === 0 || off + 8 + sz > out.length) {
+          out.writeUInt32LE(Math.max(0, out.length - off - 8), off + 4);
+        }
+        break;
+      }
+      if (sz === 0xffffffff || sz === 0) break;
+      off += 8 + sz + (sz % 2);
+    }
+    return out;
+  }
+
   async function speakTts(text, voice = "") {
     const clean = String(text || "").trim().slice(0, 400);
     if (!clean) return { ok: false, error: "合成文本不能为空" };
     const st = readSettings();
+    const resolvedVoice = String(voice || st.tts?.voice || "default").trim() || "default";
+    const resolvedModel = String(st.tts?.model || "tts-1").trim() || "tts-1";
     const customUrl = String(st.tts?.url || "").trim().replace(/\/+$/, "");
     if (customUrl && /^https?:\/\//i.test(customUrl)) {
       try {
@@ -1386,7 +1748,7 @@ export function createCognitaPhase2(ctx) {
           method: "POST",
           headers,
           signal: AbortSignal.timeout(20000),
-          body: JSON.stringify({ model: st.tts?.model || "tts-1", input: clean, voice: voice || st.tts?.voice || "alloy", response_format: "mp3" }),
+          body: JSON.stringify({ model: resolvedModel, input: clean, voice: resolvedVoice, response_format: "mp3" }),
         });
         if (r.ok) {
           const ct = r.headers.get("content-type") || "audio/mpeg";
@@ -1402,9 +1764,9 @@ export function createCognitaPhase2(ctx) {
     }
 
     const attempts = [
-      { url: "http://127.0.0.1:8080/v1/audio/speech", body: { model: "breeze-tts-2", input: clean, voice: voice || "default", response_format: "wav" } },
-      { url: "http://127.0.0.1:8080/api/tts", body: { text: clean, voice: voice || "default" } },
-      { url: "http://127.0.0.1:8080/tts", body: { text: clean, voice: voice || "default" } },
+      { url: "http://127.0.0.1:8080/v1/audio/speech", body: { model: "breeze-tts-2", input: clean, voice: resolvedVoice, response_format: "wav" } },
+      { url: "http://127.0.0.1:8080/api/tts", body: { text: clean, voice: resolvedVoice } },
+      { url: "http://127.0.0.1:8080/tts", body: { text: clean, voice: resolvedVoice } },
     ];
     for (const a of attempts) {
       try {
@@ -1416,7 +1778,8 @@ export function createCognitaPhase2(ctx) {
         });
         if (r.ok) {
           const ct = r.headers.get("content-type") || "audio/wav";
-          const buf = Buffer.from(await r.arrayBuffer());
+          const rawBuf = Buffer.from(await r.arrayBuffer());
+          const buf = fixStreamingWavHeader(rawBuf);
           if (buf.length > 64) return { ok: true, contentType: ct, buffer: buf };
         }
       } catch {}
@@ -1474,6 +1837,9 @@ export function createCognitaPhase2(ctx) {
     listLearn,
     reflectLearn,
     deepReflectLearn,
+    autoAuditLearn,
+    recheckApprovedLearn,
+    restoreAntiExample,
     approveLearn,
     rejectLearn,
     revokeLearn,
@@ -1481,6 +1847,9 @@ export function createCognitaPhase2(ctx) {
     bridgeStart,
     bridgeStop,
     bridgeSend,
+    bridgeSendVoice,
+    bridgeSendSticker,
+    bridgeSendImage,
     servicesStatus,
     serviceStart,
     serviceStop,

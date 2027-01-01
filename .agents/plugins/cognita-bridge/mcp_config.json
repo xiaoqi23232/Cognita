@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "cognita": {
+      "command": "node",
+      "args": ["./cognita-mcp.mjs"],
+      "env": {
+        "COGNITA_RELAY_URL": "http://127.0.0.1:8787"
+      }
+    }
+  }
+}

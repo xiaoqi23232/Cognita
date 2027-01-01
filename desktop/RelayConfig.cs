@@ -88,6 +88,12 @@ internal static class RelayConfig
         }
         catch { }
 
+        const string defaultProjectPath = @"E:\AI\mc1\opencode-relay";
+        if (File.Exists(Path.Combine(defaultProjectPath, "server.mjs")))
+        {
+            RememberRoot(defaultProjectPath);
+            return defaultProjectPath;
+        }
 
         return AppContext.BaseDirectory;
     }

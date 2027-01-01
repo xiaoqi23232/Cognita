@@ -66,6 +66,110 @@ function hammingCosEst(qBits, vBits, dim) {
   return Math.cos(Math.PI * (diff / Math.max(1, dim)));
 }
 
+const EN_STOPWORDS = new Set([
+  "the", "is", "are", "was", "were", "be", "been", "being", "am",
+  "what", "which", "who", "whom", "whose", "where", "when", "why", "how",
+  "that", "this", "these", "those", "for", "with", "from", "into", "onto",
+  "about", "after", "before", "only", "just", "give", "name", "number",
+  "write", "answer", "return", "state", "current", "latest", "final",
+  "still", "also", "does", "did", "has", "have", "had", "not", "and",
+  "but", "or", "in", "on", "at", "to", "of", "by", "as", "an", "if",
+  "no", "so", "it", "its", "they", "them", "their", "he", "she", "his",
+  "her", "you", "your", "we", "our", "can", "will", "would", "should",
+  "could", "use", "using", "memory", "based", "now", "then", "than",
+  "list", "order", "exact", "one", "two", "three", "all", "any", "each",
+]);
+
+const ZH_STOP_CHARS = new Set([
+  "的", "了", "是", "在", "有", "和", "与", "给", "把", "被", "这", "那",
+  "哪", "谁", "么", "几", "只", "请", "按", "写", "报", "填", "答", "仅",
+  "用", "呢", "吗", "吧", "啊", "哦", "呀", "啦", "嘛", "就", "都", "也",
+  "又", "还", "很", "更", "最", "让", "由", "到", "从", "向", "对", "为",
+  "以", "上", "下", "中", "里", "个", "件", "位", "条", "份", "次", "项",
+]);
+
+const ZH_STOP_2G = new Set([
+  "什么", "怎么", "怎样", "多少", "记忆", "目前", "现在", "最终", "当前",
+  "这位", "同事", "东西", "那个", "那件", "哪儿", "哪里", "哪个", "如果",
+  "可以", "一下", "一个", "还是", "或者", "以及", "除了", "以外", "关于",
+  "接着", "续上", "依次", "顺序", "不能", "确定", "没有", "定论", "原词",
+  "数字", "姓名", "本名", "未定", "写成", "只写", "只报", "只填", "只给",
+  "仅用", "现在", "原先", "原来", "后来", "之后", "以后", "之前", "以前",
+  "哈哈", "嗯嗯", "好的", "早安", "晚安", "呵呵", "嘻嘻", "嘿嘿", "知道",
+]);
+
+function extractLexProfile(text) {
+  const raw = String(text || "");
+  const tf = new Map();
+  const codes = new Set();
+  const quotes = new Set();
+  let len = 0;
+
+  const addTerm = (t, w = 1) => {
+    if (!t) return;
+    tf.set(t, (tf.get(t) || 0) + w);
+    len += 1;
+  };
+
+  // 1. Exact alphanumeric codes / identifiers (e.g. R371, M555, A953, v1.0, PR-42)
+  const codeRe = /\b[a-z]{1,5}[-_]?\d{1,6}\b|\b\d{1,6}[-_]?[a-z]{1,5}\b/gi;
+  let cm;
+  while ((cm = codeRe.exec(raw)) !== null) {
+    const c = cm[0].toLowerCase();
+    codes.add(c);
+    addTerm(c, 1);
+  }
+
+  // 2. Quoted aliases / titles / nicknames (both Chinese & English quotes)
+  const quoteRe = /「([^」]{1,20})」|『([^』]{1,20})』|“([^”]{1,24})”|"([^"]{2,24})"|《([^》]{1,24})》|‘([^’]{1,20})’|'([^']{2,20})'/g;
+  let qm;
+  while ((qm = quoteRe.exec(raw)) !== null) {
+    const qStr = (qm[1] || qm[2] || qm[3] || qm[4] || qm[5] || qm[6] || qm[7] || "").trim().toLowerCase();
+    if (qStr.length >= 2 && qStr.length <= 24) {
+      quotes.add(qStr);
+      addTerm(`q:${qStr}`, 1);
+    }
+  }
+
+  // 3. Lowercased English words & CJK 2-grams
+  const cleaned = raw.toLowerCase().replace(/[^0-9a-z\u4e00-\u9fa5]+/g, " ").trim();
+  for (const part of cleaned.split(/\s+/)) {
+    if (!part) continue;
+    if (/^[a-z0-9]+$/.test(part)) {
+      if (codes.has(part)) continue;
+      if (/^\d+$/.test(part)) {
+        if (part.length >= 2 && part.length <= 6) addTerm(part, 1);
+        continue;
+      }
+      if (part.length >= 2 && !EN_STOPWORDS.has(part)) {
+        addTerm(part, 1);
+        if (part.length >= 4 && part.endsWith("s") && !part.endsWith("ss")) {
+          const sing = part.slice(0, -1);
+          if (!EN_STOPWORDS.has(sing)) addTerm(sing, 0.5);
+        }
+      }
+    } else {
+      // Split mixed CJK + ASCII segments cleanly
+      const segs = part.match(/[\u4e00-\u9fa5]+|[a-z0-9]+/g) || [];
+      for (const seg of segs) {
+        if (/^[a-z0-9]+$/.test(seg)) {
+          if (seg.length >= 2 && !EN_STOPWORDS.has(seg) && !codes.has(seg)) addTerm(seg, 1);
+        } else if (seg.length === 1) {
+          if (!ZH_STOP_CHARS.has(seg)) addTerm(seg, 1);
+        } else {
+          for (let i = 0; i < seg.length - 1; i++) {
+            const bg = seg.slice(i, i + 2);
+            if (ZH_STOP_2G.has(bg)) continue;
+            if (ZH_STOP_CHARS.has(bg[0]) && ZH_STOP_CHARS.has(bg[1])) continue;
+            addTerm(bg, 1);
+          }
+        }
+      }
+    }
+  }
+  return { tf, codes, quotes, len: Math.max(1, len) };
+}
+
 function tokenizeZh(text) {
   const s = String(text || "").toLowerCase().replace(/[^0-9a-z\u4e00-\u9fa5]+/g, " ").trim();
   const toks = new Set();
@@ -107,7 +211,7 @@ function rowToEvent(r) {
     day: r.day || toDayStr(r.at),
     domain: r.domain || "chat",
     channel: r.channel || "cognita-web",
-    session: r.session || "private:default",
+    session: r.session || "private:3375364068",
     actor: r.actor || (r.role === "assistant" ? "self" : "peer"),
     author: r.author || (r.role === "assistant" ? "小鲸鱼" : "小柒"),
     role: r.role || "user",
@@ -283,7 +387,7 @@ export function createCognitaDb(cognitaDir) {
           toDayStr(at),
           e.domain || "chat",
           e.channel || "cognita-import",
-          e.session || "private:default",
+          e.session || "private:3375364068",
           e.actor || (e.role === "assistant" ? "self" : "peer"),
           e.author || (e.role === "assistant" ? "小鲸鱼" : "小柒"),
           e.role || "user",
@@ -308,7 +412,7 @@ export function createCognitaDb(cognitaDir) {
 
   function insertEvent(evt) {
     const now = Number(evt.at || Date.now());
-    const session = String(evt.session || "private:default");
+    const session = String(evt.session || "private:3375364068");
     const role = String(evt.role || "user");
     const text = String(evt.text || "").slice(0, 2000);
     const dup = stmtFindDup.get(session, role, text, now);
@@ -363,12 +467,20 @@ export function createCognitaDb(cognitaDir) {
     return rows.reverse().map(rowToEvent);
   }
 
+  function getUnifiedRecentEvents(sessions = [], limit = 60) {
+    const list = (Array.isArray(sessions) ? sessions : []).map((s) => String(s || "").trim()).filter(Boolean);
+    if (!list.length) return getRecentSessionEvents("", limit);
+    const placeholders = list.map(() => "?").join(",");
+    const rows = db.prepare(`SELECT * FROM events WHERE tombstoned = 0 AND session IN (${placeholders}) ORDER BY at DESC LIMIT ?`).all(...list, limit);
+    return rows.reverse().map(rowToEvent);
+  }
+
   function getBoundedActiveEvents(limit = 2000) {
     const rows = db.prepare("SELECT * FROM events WHERE tombstoned = 0 ORDER BY at DESC LIMIT ?").all(limit);
     return rows.reverse().map(rowToEvent);
   }
 
-  function queryEvents({ q = "", speaker = "all", day = "", pinnedOnly = false, onlyDeleted = false, all = false, limit = 60, offset = 0 } = {}) {
+  function queryEvents({ q = "", speaker = "all", scope = "all", session = "", day = "", pinnedOnly = false, onlyDeleted = false, all = false, limit = 60, offset = 0 } = {}) {
     const conds = [];
     const args = [];
     if (onlyDeleted) conds.push("tombstoned = 1");
@@ -376,6 +488,16 @@ export function createCognitaDb(cognitaDir) {
 
     if (speaker === "user") conds.push("role != 'assistant' AND actor != 'self'");
     else if (speaker === "assistant") conds.push("(role = 'assistant' OR actor = 'self')");
+    if (session) {
+      conds.push("session = ?");
+      args.push(session);
+    } else if (scope === "private") {
+      conds.push("domain != 'game' AND session NOT LIKE 'group:%' AND session NOT LIKE 'game:%'");
+    } else if (scope === "group") {
+      conds.push("session LIKE 'group:%'");
+    } else if (scope === "game") {
+      conds.push("(domain = 'game' OR session LIKE 'game:%')");
+    }
     if (day) { conds.push("day = ?"); args.push(day); }
     if (pinnedOnly) conds.push("pinned = 1");
     if (q) {
@@ -389,8 +511,17 @@ export function createCognitaDb(cognitaDir) {
     return { total, items: rows.map(rowToEvent) };
   }
 
+  const lexCache = new Map();
+
   function setTombstone(eid, tombstoned = true) {
-    db.prepare("UPDATE events SET tombstoned = ? WHERE eid = ?").run(tombstoned ? 1 : 0, String(eid));
+    const id = String(eid);
+    db.prepare("UPDATE events SET tombstoned = ? WHERE eid = ?").run(tombstoned ? 1 : 0, id);
+    lexCache.delete(id);
+    if (tombstoned) {
+      evictVecCacheEid(id);
+    } else if (vecCache.loaded) {
+      vecCache.loaded = false;
+    }
     return { ok: true };
   }
 
@@ -405,9 +536,12 @@ export function createCognitaDb(cognitaDir) {
   }
 
   function purgeEvent(eid) {
-    db.prepare("DELETE FROM events WHERE eid = ?").run(String(eid));
-    stmtDeleteFts.run(String(eid));
-    db.prepare("DELETE FROM vectors WHERE eid = ?").run(String(eid));
+    const id = String(eid);
+    db.prepare("DELETE FROM events WHERE eid = ?").run(id);
+    stmtDeleteFts.run(id);
+    db.prepare("DELETE FROM vectors WHERE eid = ?").run(id);
+    evictVecCacheEid(id);
+    lexCache.delete(id);
     return { ok: true };
   }
 
@@ -633,68 +767,121 @@ export function createCognitaDb(cognitaDir) {
     return rows.map(rowToEvent);
   }
 
-  function hybridSearch({ query = "", queryVec = null, session = "", excludeEids = new Set(), limit = 8, formatSpeakerFn }) {
+  function getLexProfile(eid, text) {
+    const key = String(eid || "");
+    const hit = lexCache.get(key);
+    if (hit && hit.text === text) return hit.prof;
+    const prof = extractLexProfile(text);
+    if (lexCache.size >= 8000) lexCache.clear();
+    lexCache.set(key, { text, prof });
+    return prof;
+  }
+
+  function hybridSearch({ query = "", queryVec = null, session = "", domainFilter = "", excludeEids = new Set(), limit = 8, minRelevance = 0, formatSpeakerFn }) {
     const now = Date.now();
-    const qToks = tokenizeZh(query);
+    const qProf = extractLexProfile(query);
     const candMap = new Map();
+    const matchesFilter = (row) => {
+      if (!row) return false;
+      if (domainFilter === "game") return row.domain === "game" || String(row.session || "").startsWith("game:");
+      if (domainFilter === "private") return row.domain !== "game" && !String(row.session || "").startsWith("group:") && !String(row.session || "").startsWith("game:");
+      if (domainFilter === "group") return String(row.session || "").startsWith("group:");
+      return true;
+    };
 
-    // 1. Pinned core memories (always considered)
-    const pinnedRows = db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND pinned = 1 ORDER BY at DESC LIMIT 30").all();
-    for (const r of pinnedRows) if (!excludeEids.has(r.eid)) candMap.set(r.eid, rowToEvent(r));
+    // 1. Pinned core memories (scoped to session when session is specified)
+    const pinnedRows = session
+      ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND pinned = 1 AND session = ? ORDER BY at DESC LIMIT 30").all(session)
+      : db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND pinned = 1 ORDER BY at DESC LIMIT 30").all();
+    for (const r of pinnedRows) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
 
-    // 2. Keyword / FTS5 candidates
-    const cleanQ = String(query || "").replace(/[^\u4e00-\u9fa5a-zA-Z0-9\s]/g, " ").trim();
-    const words = [...new Set([...qToks].slice(0, 6))];
-    if (cleanQ.length >= 2) {
-      try {
-        const ftsQ = words.slice(0, 4).map((w) => `"${w}"`).join(" OR ");
-        if (ftsQ) {
-          const ftsRows = db.prepare(`
-            SELECT e.* FROM events_fts f
-            JOIN events e ON e.eid = f.eid
-            WHERE events_fts MATCH ? AND e.tombstoned = 0
-            ORDER BY e.at DESC LIMIT 80
-          `).all(ftsQ);
-          for (const r of ftsRows) if (!excludeEids.has(r.eid)) candMap.set(r.eid, rowToEvent(r));
+    // 2. Scope-aware candidate gathering (full in-session scan when <= 2500 events; top-IDF FTS/LIKE + recent otherwise)
+    let sessionCount = 0;
+    if (session) {
+      sessionCount = Number(db.prepare("SELECT COUNT(*) AS c FROM events WHERE tombstoned = 0 AND session = ?").get(session)?.c || 0);
+    }
+    if (session && sessionCount > 0 && sessionCount <= 2500) {
+      const allRows = db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND session = ? ORDER BY at ASC").all(session);
+      for (const r of allRows) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
+    } else if (!session && domainFilter === "game") {
+      const gameRows = db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND (domain = 'game' OR session LIKE 'game:%') ORDER BY at DESC LIMIT 600").all();
+      for (const r of gameRows) if (!excludeEids.has(r.eid)) candMap.set(r.eid, rowToEvent(r));
+    } else {
+      const stmtLike = session
+        ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND session = ? AND text LIKE ? ORDER BY at DESC LIMIT 40")
+        : db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND text LIKE ? ORDER BY at DESC LIMIT 40");
+      const runLike = (pat) => (session ? stmtLike.all(session, pat) : stmtLike.all(pat));
+      // Exact alphanumeric codes & quoted phrases first (highest precision)
+      for (const code of qProf.codes) {
+        for (const r of runLike(`%${code}%`)) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
+      }
+      for (const qt of qProf.quotes) {
+        for (const r of runLike(`%${qt}%`)) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
+      }
+      // Prioritize rarest / longest query terms for FTS5 + LIKE (never blindly slice first 4 tokens)
+      const qTermsAll = [...qProf.tf.keys()]
+        .filter((t) => !t.startsWith("q:"))
+        .sort((a, b) => b.length - a.length);
+      const topTerms = qTermsAll.slice(0, 10);
+      if (topTerms.length) {
+        try {
+          const ftsQ = topTerms.slice(0, 8).map((w) => `"${w.replace(/"/g, "")}"`).join(" OR ");
+          if (ftsQ) {
+            const ftsRows = session
+              ? db.prepare(`
+                  SELECT e.* FROM events_fts f
+                  JOIN events e ON e.eid = f.eid
+                  WHERE events_fts MATCH ? AND e.tombstoned = 0 AND e.session = ?
+                  ORDER BY bm25(events_fts) ASC LIMIT 120
+                `).all(ftsQ, session)
+              : db.prepare(`
+                  SELECT e.* FROM events_fts f
+                  JOIN events e ON e.eid = f.eid
+                  WHERE events_fts MATCH ? AND e.tombstoned = 0
+                  ORDER BY bm25(events_fts) ASC LIMIT 120
+                `).all(ftsQ);
+            for (const r of ftsRows) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
+          }
+        } catch {}
+        for (const w of topTerms.slice(0, 8)) {
+          for (const r of runLike(`%${w}%`)) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
         }
-      } catch {}
-    }
-    for (const w of words.slice(0, 4)) {
-      const likeRows = db.prepare(`
-        SELECT * FROM events
-        WHERE tombstoned = 0 AND text LIKE ?
-        ORDER BY at DESC LIMIT 40
-      `).all(`%${w}%`);
-      for (const r of likeRows) if (!excludeEids.has(r.eid)) candMap.set(r.eid, rowToEvent(r));
+      }
+      const recentRows = session
+        ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND session = ? ORDER BY at DESC LIMIT 220").all(session)
+        : db.prepare("SELECT * FROM events WHERE tombstoned = 0 ORDER BY at DESC LIMIT 220").all();
+      for (const r of recentRows) if (!excludeEids.has(r.eid) && matchesFilter(r)) candMap.set(r.eid, rowToEvent(r));
     }
 
-    // 3. Recent session window (latest 160 events)
-    const recentRows = session
-      ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND session = ? ORDER BY at DESC LIMIT 160").all(session)
-      : db.prepare("SELECT * FROM events WHERE tombstoned = 0 ORDER BY at DESC LIMIT 160").all();
-    for (const r of recentRows) if (!excludeEids.has(r.eid)) candMap.set(r.eid, rowToEvent(r));
-
-    // 4. Full-scale 2-stage vector similarity scan (Stage 1: 100% in-memory 1-bit scan; Stage 2: exact Float32 re-rank on top 120)
+    // 3. Full-scale 2-stage vector similarity scan (Stage 1: 1-bit scan; Stage 2: exact Float32 cosine)
     const vecSimMap = new Map();
     let vecUsed = false;
     if (Array.isArray(queryVec) && queryVec.length >= 8) {
       const qF32 = normalizeFloat32(queryVec);
       const cache = ensureVecCache();
       if (cache.dim === qF32.length && cache.eidToIdx.size > 0) {
-        const qBits = quantize1Bit(qF32);
-        const stage1 = [];
-        for (let i = 0; i < cache.eids.length; i++) {
-          const id = cache.eids[i];
-          const vBits = cache.bits[i];
-          if (!id || !vBits || excludeEids.has(id)) continue;
-          const est = hammingCosEst(qBits, vBits, cache.dim);
-          if (est > 0.12) stage1.push({ eid: id, est });
+        let stage2Ids = [];
+        if (cache.eids.length <= 500) {
+          for (let i = 0; i < cache.eids.length; i++) {
+            const id = cache.eids[i];
+            if (id && !excludeEids.has(id)) stage2Ids.push(id);
+          }
+        } else {
+          const qBits = quantize1Bit(qF32);
+          const stage1 = [];
+          for (let i = 0; i < cache.eids.length; i++) {
+            const id = cache.eids[i];
+            const vBits = cache.bits[i];
+            if (!id || !vBits || excludeEids.has(id)) continue;
+            const est = hammingCosEst(qBits, vBits, cache.dim);
+            if (est > 0.04) stage1.push({ eid: id, est });
+          }
+          stage1.sort((a, b) => b.est - a.est);
+          stage2Ids = stage1.slice(0, 260).map((x) => x.eid);
         }
-        stage1.sort((a, b) => b.est - a.est);
-        const top120 = stage1.slice(0, 120);
-        if (top120.length) {
-          const placeholders = top120.map(() => "?").join(",");
-          const exactRows = db.prepare(`SELECT eid, dim, vec FROM vectors WHERE eid IN (${placeholders})`).all(...top120.map((x) => x.eid));
+        if (stage2Ids.length) {
+          const placeholders = stage2Ids.map(() => "?").join(",");
+          const exactRows = db.prepare(`SELECT eid, dim, vec FROM vectors WHERE eid IN (${placeholders})`).all(...stage2Ids);
           const topVecs = [];
           for (const vr of exactRows) {
             if (Number(vr.dim) !== qF32.length) continue;
@@ -703,47 +890,254 @@ export function createCognitaDb(cognitaDir) {
             vecUsed = true;
             const cos = Math.max(0, dotFloat32(qF32, f32));
             vecSimMap.set(vr.eid, cos);
-            if (cos >= 0.34) topVecs.push({ eid: vr.eid, cos });
+            topVecs.push({ eid: vr.eid, cos });
           }
           topVecs.sort((a, b) => b.cos - a.cos);
-          const stmtOne = db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND eid = ? LIMIT 1");
-          for (const tv of topVecs.slice(0, 40)) {
+          const stmtOne = session
+            ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND eid = ? AND session = ? LIMIT 1")
+            : db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND eid = ? LIMIT 1");
+          for (const tv of topVecs.slice(0, 60)) {
             if (!candMap.has(tv.eid)) {
-              const row = stmtOne.get(tv.eid);
-              if (row) candMap.set(tv.eid, rowToEvent(row));
+              const row = session ? stmtOne.get(tv.eid, session) : stmtOne.get(tv.eid);
+              if (row && matchesFilter(row)) candMap.set(tv.eid, rowToEvent(row));
             }
           }
         }
       }
     }
 
-    const halfLifeMs = 7 * 86400 * 1000;
-    const scored = [];
-    for (const e of candMap.values()) {
-      const kwSim = jaccardSim(qToks, tokenizeZh(e.text));
-      const vSim = vecSimMap.get(e.eid);
-      const sim = vSim !== undefined ? (0.60 * vSim + 0.40 * kwSim) : kwSim;
-      if (sim < 0.24 && !e.pinned) continue;
-      const recency = Math.exp(-Math.max(0, now - e.at) / halfLifeMs);
-      const importance = Math.min(1, Number(e.imp || 2) / 5);
-      const pinBoost = e.pinned ? 0.16 : 0;
-      const score = 0.55 * sim + 0.20 * recency + 0.15 * importance + 0.10 * 0.85 + pinBoost;
-      if (score >= 0.38 || e.pinned) {
-        const sp = formatSpeakerFn ? formatSpeakerFn(e) : { role: e.role, name: e.author };
-        scored.push({
-          eid: e.eid,
-          at: e.at,
-          role: sp.role,
-          author: sp.name,
-          text: e.text.slice(0, 220),
-          pinned: e.pinned,
-          sim: +sim.toFixed(3),
-          score: +score.toFixed(3),
-        });
+    // 4. Corpus-scoped IDF-weighted BM25 scoring over candidates
+    const cands = [...candMap.values()];
+    const N = Math.max(1, cands.length);
+    const profMap = new Map();
+    const dfMap = new Map();
+    const codePosting = new Map();
+    const quotePosting = new Map();
+    let totalLen = 0;
+
+    for (const e of cands) {
+      const p = getLexProfile(e.eid, e.text);
+      profMap.set(e.eid, p);
+      totalLen += p.len;
+      for (const t of p.tf.keys()) dfMap.set(t, (dfMap.get(t) || 0) + 1);
+      for (const c of p.codes) {
+        let arr = codePosting.get(c);
+        if (!arr) { arr = []; codePosting.set(c, arr); }
+        arr.push(e.eid);
+      }
+      for (const qt of p.quotes) {
+        let arr = quotePosting.get(qt);
+        if (!arr) { arr = []; quotePosting.set(qt, arr); }
+        arr.push(e.eid);
       }
     }
-    scored.sort((a, b) => b.score - a.score);
-    return { vecUsed, items: scored.slice(0, limit) };
+    const avgdl = Math.max(1, totalLen / N);
+    const k1 = 1.2, b = 0.75;
+
+    const bm25Map = new Map();
+    let maxBm25 = 0;
+    for (const e of cands) {
+      const p = profMap.get(e.eid);
+      let score = 0;
+      for (const [t, qf] of qProf.tf.entries()) {
+        const tf = p.tf.get(t) || 0;
+        if (!tf) continue;
+        const df = dfMap.get(t) || 1;
+        const idf = Math.log((N - df + 0.5) / (df + 0.5) + 1);
+        const mult = qProf.codes.has(t) ? 2.6 : (t.startsWith("q:") ? 1.8 : 1.0);
+        score += mult * idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (p.len / avgdl)))) * Math.min(2, qf);
+      }
+      bm25Map.set(e.eid, score);
+      if (score > maxBm25) maxBm25 = score;
+    }
+
+    // 5. Hop-1 Calibrated Hybrid Scoring (Dense Vector + BM25 + RRF + gentle recency tie-breaker)
+    const vecRanked = vecUsed
+      ? [...cands].filter((e) => (vecSimMap.get(e.eid) || 0) > 0).sort((a, b) => (vecSimMap.get(b.eid) || 0) - (vecSimMap.get(a.eid) || 0))
+      : [];
+    const vecRankMap = new Map(vecRanked.map((e, i) => [e.eid, i + 1]));
+
+    const bm25Ranked = [...cands].filter((e) => (bm25Map.get(e.eid) || 0) > 0).sort((a, b) => (bm25Map.get(b.eid) || 0) - (bm25Map.get(a.eid) || 0));
+    const bm25RankMap = new Map(bm25Ranked.map((e, i) => [e.eid, i + 1]));
+
+    const halfLifeMs = 14 * 86400 * 1000;
+    const hop1Map = new Map();
+    const hop1Scored = [];
+
+    for (const e of cands) {
+      const bm = bm25Map.get(e.eid) || 0;
+      const vSim = vecSimMap.get(e.eid) || 0;
+      const recency = Math.exp(-Math.max(0, now - e.at) / halfLifeMs);
+      const pinBoost = e.pinned ? 0.12 : 0;
+
+      let score = 0;
+      let qualifies = true;
+      if (vecUsed) {
+        const bmNorm = maxBm25 > 0 ? bm / (bm + Math.max(3.5, maxBm25 * 0.40)) : 0;
+        const vr = vecRankMap.get(e.eid);
+        const br = bm25RankMap.get(e.eid);
+        const rrf = (vr ? 1 / (12 + vr) : 0) + 0.85 * (br ? 1 / (12 + br) : 0);
+        score = 0.60 * vSim + 0.24 * bmNorm + 2.2 * rrf + 0.015 * recency + pinBoost;
+        if (minRelevance > 0) {
+          qualifies = Boolean(e.pinned || vSim >= minRelevance || bm >= 3.2);
+        }
+      } else {
+        if (bm <= 0 && !e.pinned) continue;
+        score = bm + 0.05 * recency + (e.pinned ? 1.5 : 0);
+        if (minRelevance > 0) {
+          const bmFloor = Math.min(2.0, Math.max(0.9, Math.log(N + 2) * 0.45));
+          qualifies = Boolean(e.pinned || bm >= bmFloor);
+        }
+      }
+      hop1Map.set(e.eid, { e, score, vSim, bm, recency, qualifies });
+      if (qualifies) hop1Scored.push(hop1Map.get(e.eid));
+    }
+    hop1Scored.sort((a, b) => b.score - a.score);
+
+    // 6. Zero-Token 2-Hop Bridge Anchor Expansion (codes + quoted aliases from Hop-1 anchors)
+    const bridgeMap = new Map(); // eid -> { boost, fromSeedRank }
+    const seedList = [];
+    const seedSeen = new Set();
+    const addSeed = (eid, weight) => {
+      if (!eid || seedSeen.has(eid)) return;
+      seedSeen.add(eid);
+      const item = hop1Map.get(eid);
+      if (item && item.qualifies !== false) seedList.push({ item, weight });
+    };
+    // Top 3 Hop-1 hybrid anchors + top 1 pure BM25 anchor + top 1 pure vector anchor
+    for (let i = 0; i < Math.min(3, hop1Scored.length); i++) {
+      addSeed(hop1Scored[i].e.eid, i === 0 ? 1.0 : (i === 1 ? 0.78 : 0.62));
+    }
+    if (bm25Ranked[0] && (bm25Map.get(bm25Ranked[0].eid) || 0) >= 3.0) {
+      addSeed(bm25Ranked[0].eid, 0.92);
+    }
+    if (vecRanked[0]) {
+      addSeed(vecRanked[0].eid, 0.85);
+    }
+
+    for (const { item, weight } of seedList) {
+      const sp = profMap.get(item.e.eid);
+      if (!sp) continue;
+      // (a) Exact alphanumeric code links (e.g. R371, M555, A953, G937)
+      for (const code of sp.codes) {
+        let linked = codePosting.get(code) || [];
+        if (linked.length < 2 && !(session && sessionCount <= 2500)) {
+          const rows = session
+            ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND session = ? AND text LIKE ? ORDER BY at DESC LIMIT 12").all(session, `%${code}%`)
+            : db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND text LIKE ? ORDER BY at DESC LIMIT 12").all(`%${code}%`);
+          linked = [];
+          for (const r of rows) {
+            if (excludeEids.has(r.eid)) continue;
+            if (!candMap.has(r.eid)) {
+              const ev = rowToEvent(r);
+              candMap.set(ev.eid, ev);
+              profMap.set(ev.eid, getLexProfile(ev.eid, ev.text));
+              hop1Map.set(ev.eid, { e: ev, score: 0, vSim: vecSimMap.get(ev.eid) || 0, bm: 0, recency: Math.exp(-Math.max(0, now - ev.at) / halfLifeMs) });
+            }
+            linked.push(r.eid);
+          }
+        }
+        if (linked.length >= 2 && linked.length <= 12) {
+          for (const lid of linked) {
+            if (lid === item.e.eid) continue;
+            const prev = bridgeMap.get(lid) || 0;
+            const gain = weight * (1.25 / Math.sqrt(linked.length - 1));
+            if (gain > prev) bridgeMap.set(lid, gain);
+          }
+        }
+      }
+      // (b) Quoted alias / title links (e.g. 「橙雨」, 「归岸」, "...")
+      for (const qt of sp.quotes) {
+        let linked = quotePosting.get(qt) || [];
+        if (linked.length < 2 && !(session && sessionCount <= 2500)) {
+          const rows = session
+            ? db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND session = ? AND text LIKE ? ORDER BY at DESC LIMIT 12").all(session, `%${qt}%`)
+            : db.prepare("SELECT * FROM events WHERE tombstoned = 0 AND text LIKE ? ORDER BY at DESC LIMIT 12").all(`%${qt}%`);
+          linked = [];
+          for (const r of rows) {
+            if (excludeEids.has(r.eid)) continue;
+            if (!candMap.has(r.eid)) {
+              const ev = rowToEvent(r);
+              candMap.set(ev.eid, ev);
+              profMap.set(ev.eid, getLexProfile(ev.eid, ev.text));
+              hop1Map.set(ev.eid, { e: ev, score: 0, vSim: vecSimMap.get(ev.eid) || 0, bm: 0, recency: Math.exp(-Math.max(0, now - ev.at) / halfLifeMs) });
+            }
+            linked.push(r.eid);
+          }
+        }
+        if (linked.length >= 2 && linked.length <= 12) {
+          for (const lid of linked) {
+            if (lid === item.e.eid) continue;
+            const prev = bridgeMap.get(lid) || 0;
+            const gain = weight * (1.20 / Math.sqrt(linked.length - 1));
+            if (gain > prev) bridgeMap.set(lid, gain);
+          }
+        }
+      }
+    }
+
+    // 7. Final Merge: preserve top Hop-1 anchors + strong Hop-2 bridge discoveries + remaining Hop-1
+    const picked = [];
+    const pickedSet = new Set();
+    const pushItem = (eid, finalScore) => {
+      if (pickedSet.has(eid) || picked.length >= limit) return;
+      const it = hop1Map.get(eid);
+      if (!it) return;
+      pickedSet.add(eid);
+      const sp = formatSpeakerFn ? formatSpeakerFn(it.e) : { role: it.e.role, name: it.e.author };
+      picked.push({
+        eid: it.e.eid,
+        domain: it.e.domain || "chat",
+        channel: it.e.channel || "",
+        session: it.e.session,
+        refs: it.e.refs || [],
+        at: it.e.at,
+        role: sp.role,
+        author: sp.name,
+        text: it.e.text.slice(0, 220),
+        pinned: it.e.pinned,
+        sim: +(it.vSim || (maxBm25 > 0 ? it.bm / maxBm25 : 0)).toFixed(3),
+        score: +finalScore.toFixed(3),
+      });
+    };
+
+    // Always keep top-2 Hop-1 anchors first
+    for (let i = 0; i < Math.min(2, hop1Scored.length); i++) {
+      pushItem(hop1Scored[i].e.eid, hop1Scored[i].score);
+    }
+    // If BM25 #1 has strong exact match & triggered bridges, ensure it is preserved as an anchor
+    if (bm25Ranked[0] && (bm25Map.get(bm25Ranked[0].eid) || 0) >= 3.0) {
+      const bm0 = hop1Map.get(bm25Ranked[0].eid);
+      const bm0Prof = profMap.get(bm25Ranked[0].eid);
+      const hasBridge = bm0Prof && ([...bm0Prof.codes].some((c) => (codePosting.get(c)?.length || 0) >= 2) || [...bm0Prof.quotes].some((q) => (quotePosting.get(q)?.length || 0) >= 2));
+      if (bm0 && hasBridge) pushItem(bm0.e.eid, bm0.score + 0.15);
+    }
+
+    // Add top Hop-2 bridge-linked discoveries (up to limit - 2 slots, ranked by bridge strength + relevance)
+    if (bridgeMap.size > 0 && picked.length < limit) {
+      const bridgeRanked = [...bridgeMap.entries()]
+        .filter(([eid]) => !pickedSet.has(eid))
+        .map(([eid, gain]) => {
+          const it = hop1Map.get(eid);
+          const rel = vecUsed ? (it ? it.vSim : 0) : (it && maxBm25 > 0 ? it.bm / maxBm25 : 0);
+          return { eid, bScore: gain + 0.45 * rel + 0.02 * (it?.recency || 0) };
+        })
+        .sort((a, b) => b.bScore - a.bScore);
+      const maxBridgeSlots = Math.max(1, Math.min(3, limit - picked.length));
+      for (let i = 0; i < Math.min(maxBridgeSlots, bridgeRanked.length); i++) {
+        if (bridgeRanked[i].bScore >= 0.45) {
+          pushItem(bridgeRanked[i].eid, bridgeRanked[i].bScore);
+        }
+      }
+    }
+
+    // Fill remaining slots with next highest Hop-1 candidates
+    for (const it of hop1Scored) {
+      if (picked.length >= limit) break;
+      pushItem(it.e.eid, it.score);
+    }
+
+    return { vecUsed, items: picked };
   }
 
   /* ---------------- Chapters & Dynamic Entities ---------------- */
@@ -1167,14 +1561,31 @@ export function createCognitaDb(cognitaDir) {
     };
   }
 
+  function resetAllMemories() {
+    db.exec(`
+      DELETE FROM events;
+      DELETE FROM events_fts;
+      DELETE FROM vectors;
+      DELETE FROM chapters;
+      DELETE FROM entities;
+      DELETE FROM topic_dossiers;
+      DELETE FROM summary_segments;
+    `);
+    try { db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); } catch {}
+    try { db.exec("VACUUM;"); } catch {}
+    return { ok: true, clearedAt: Date.now() };
+  }
+
   return {
     dbPath,
     checkpointAndOptimize,
+    resetAllMemories,
     migrateJsonlIfNeeded,
     insertEvent,
     getEventCount,
     getLastEvent,
     getRecentSessionEvents,
+    getUnifiedRecentEvents,
     getBoundedActiveEvents,
     queryEvents,
     setTombstone,
@@ -1215,5 +1626,6 @@ export function createCognitaDb(cognitaDir) {
     markSegmentsMerged,
     getLastSegmentEndAt,
     getEventsAfter,
+    close: () => { try { db.close(); } catch {} },
   };
 }

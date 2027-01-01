@@ -355,7 +355,7 @@ function defaultRuntimeFolders() {
     {
       id: "surfcore",
       name: "Surfcore 向量引擎 (推荐 · Ollama v0.40.13 · bge-m3)",
-      path: "",
+      path: "F:\\yy\\Cognita\\models\\记忆\\surfcore-embedding-runtime",
       modelsSubdir: "ollama-models",
       model: "bge-m3",
       builtin: true,
@@ -363,7 +363,7 @@ function defaultRuntimeFolders() {
     {
       id: "jiyi",
       name: "Jiyi 本地向量引擎 (Ollama v0.40.3 · bge-m3)",
-      path: "",
+      path: "E:\\AI\\mc1\\1\\jiyi",
       modelsSubdir: "models",
       model: "bge-m3",
       builtin: true,

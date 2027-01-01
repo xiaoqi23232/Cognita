@@ -1,0 +1,11 @@
+{
+  "name": "cognita-bridge",
+  "displayName": "Cognita 小鲸鱼桥接",
+  "version": "1.0.0",
+  "description": "Connects Antigravity to local opencode-relay Cognita shared memory and QQ bridge without bloating AGY context.",
+  "suggestedPrompts": [
+    "看看小鲸鱼那边有没有新消息并回复主人 QQ",
+    "用夏柠柒人设给主人发一条 QQ 消息",
+    "从 Cognita 记忆库里回忆一下最近聊过的事"
+  ]
+}

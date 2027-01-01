@@ -3932,7 +3932,7 @@ body.p5-hud[data-active-view^="cognita"] .rail-sub-btn.active {
 }
 
 /* 2. Open Borderless Floating Persona HUD Stage on Relay Views (No Outer Box!) */
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .shell {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .shell {
   left: 186px !important;
   width: min(790px, calc(100vw - 560px)) !important;
   min-width: 560px !important;
@@ -3945,10 +3945,10 @@ body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"])
   box-shadow: none !important;
   overflow: visible !important;
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .view-stage {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .view-stage {
   overflow: visible !important;
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .view {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .view {
   padding: 10px 14px 20px 6px !important;
 }
 
@@ -3986,15 +3986,15 @@ body.p5-hud .page-title {
 }
 
 /* 3. Bold Persona 5 / P3R Asymmetric Comic-Cut Cards & Editorial Grid on Relay Views (v50) */
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .cols {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .cols {
   grid-template-columns: minmax(0, 1.06fr) minmax(0, 1.02fr) !important;
   gap: 18px 16px !important;
   align-items: start !important;
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .cols > * {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .cols > * {
   min-width: 0;
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .cols > :nth-child(2) {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .cols > :nth-child(2) {
   margin-top: 24px !important;
 }
 
@@ -4053,14 +4053,14 @@ body.p5-hud[data-active-view="context"] .card:hover {
 }
 
 /* Slanted Persona Card Header Ribbons & Skewed HUD KPI Tiles */
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .card-head {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .card-head {
   padding-bottom: 8px;
   margin-bottom: 10px;
   border-bottom: 2px solid rgba(56, 189, 248, 0.42);
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .card-title,
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .card-head h2,
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .card-head h3 {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .card-title,
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .card-head h2,
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .card-head h3 {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -4070,19 +4070,19 @@ body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"])
   letter-spacing: 0.04em;
   text-shadow: 2px 2px 0 rgba(56, 189, 248, 0.45);
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .stat {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .stat {
   transform: skewX(-6deg) !important;
   clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px) !important;
   border-left: 4px solid #38bdf8 !important;
   box-shadow: 4px 4px 0 rgba(56, 189, 248, 0.24) !important;
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .stat .value {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .stat .value {
   font-style: italic;
   font-weight: 900 !important;
   letter-spacing: 0.02em;
   text-shadow: 2px 2px 0 rgba(56, 189, 248, 0.35);
 }
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .stat:hover {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .stat:hover {
   transform: skewX(-6deg) translate3d(-2px, -3px, 0) !important;
   border-color: #ffffff !important;
   box-shadow: 6px 6px 0 rgba(56, 189, 248, 0.48) !important;
@@ -4253,7 +4253,7 @@ body.is-ult-stage-clear .g01-realm-dock {
 }
 
 /* 100% Fix Base URL Clipping & Scrollbar inside 接入信息 across 1440px-2560px */
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .kv {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .kv {
   grid-template-columns: 60px minmax(0, 1fr) !important;
   gap: 8px 8px !important;
 }
@@ -4275,7 +4275,7 @@ body.p5-hud .kv code.big {
 }
 
 /* Responsive Home Floating Stage (Scales cleanly from 1440x900 to 2560x1440) */
-body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]) .shell {
+body.p5-hud:not([data-active-view^="tavern"]):not([data-active-view^="cognita"]):not([data-active-view^="play"]) .shell {
   left: 192px !important;
   width: clamp(560px, 43vw, 1040px) !important;
   min-width: 520px !important;
@@ -4681,6 +4681,68 @@ body.p5-hud[data-active-view^="cognita"] .g01-realm-dock {
 .g01-pc-sub { font-size: 10.5px; color: #cbd5e1; margin-top: 1px; }
 .g01-pc-arrow { margin-left: auto; font-size: 15px; font-weight: 900; color: #7dd3fc; }
 .g01-portal-card.is-tavern .g01-pc-arrow { color: #fde68a; }
+
+/* === TOGETHER PLAY STANDALONE 4TH REALM === */
+body.p5-hud[data-active-view^="play"] .shell {
+  left: 182px !important;
+  right: 14px !important;
+  top: 14px !important;
+  bottom: 14px !important;
+  width: auto !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+  background: rgba(5, 14, 22, 0.94) !important;
+  backdrop-filter: blur(14px) !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+}
+body.p5-hud[data-active-view^="play"] .view-stage {
+  max-height: none !important;
+}
+body.p5-hud[data-active-view^="play"] .view {
+  overflow-x: hidden !important;
+}
+body.p5-hud[data-active-view^="play"] .card,
+body.p5-hud[data-active-view^="play"] .tv-ledger-item {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+body.p5-hud[data-active-view^="play"] .g01-fs-video-dock,
+body.p5-hud[data-active-view^="play"] .g01-fs-cubes,
+body.p5-hud[data-active-view^="play"] .g01-cognita-portal-btn,
+body.p5-hud[data-active-view^="play"] .g01-realm-dock {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+body.p5-hud[data-active-view^="play"] .rail {
+  border-right-color: rgba(52, 211, 153, 0.45) !important;
+}
+body.p5-hud[data-active-view^="play"] .rail-sub-btn.active {
+  border-color: #34d399 !important;
+  box-shadow: 4px 4px 0 #34d399 !important;
+}
+body.p5-hud[data-active-view^="play"] .topbar {
+  border-bottom-color: rgba(52, 211, 153, 0.35) !important;
+}
+body.p5-hud[data-active-view^="play"] .rail-return-btn {
+  border-color: #34d399 !important;
+}
+.g01-portal-card.is-play {
+  border-color: #34d399;
+  background: linear-gradient(125deg, rgba(6, 22, 24, 0.95) 0%, rgba(12, 40, 44, 0.93) 100%);
+  transform: skewX(-14deg) rotate(-0.8deg);
+  box-shadow: 7px 7px 0 #34d399, 0 14px 36px rgba(2, 6, 23, 0.72);
+}
+.g01-portal-card.is-play:hover {
+  box-shadow: 8px 8px 0 #a855f7, 0 18px 42px rgba(52, 211, 153, 0.38);
+}
+.g01-portal-card.is-play .g01-pc-kicker { color: #6ee7b7; }
+.g01-portal-card.is-play .g01-pc-arrow { color: #6ee7b7; }
+.rail-realm-switch.is-play { border-color: #34d399; color: #6ee7b7; }
 
 /* ==========================================================================
    v60 Fixed-Height Persona HUD Frames & Redesign for Keys, Logs, and Usage
@@ -5545,4 +5607,122 @@ body.p5-hud .switch input:checked + .track::after {
 @media (max-width: 1120px) {
   .p5-settings-grid { grid-template-columns: 1fr; }
   .p5-models-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ==========================================================================
+   v75 COGNITA PIXEL LIVING WORLD STUDIO (🌍 世界)
+   ========================================================================== */
+.cg-world-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(330px, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+.cg-world-studio.is-world-wide {
+  grid-template-columns: 1fr;
+}
+.cg-world-studio.is-world-wide .cg-world-side {
+  display: none;
+}
+.cg-world-pane {
+  display: grid;
+  gap: 10px;
+  padding: 12px !important;
+  background: rgba(6, 13, 32, 0.92) !important;
+}
+.cg-world-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cg-world-canvas-wrap {
+  position: relative;
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2px solid rgba(56, 189, 248, 0.45);
+  background: #060b18;
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.65), inset 0 0 24px rgba(56, 189, 248, 0.12);
+}
+#cgWorldCanvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  cursor: pointer;
+}
+.cg-world-quickbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.cg-wq-btn {
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+  border-radius: 6px !important;
+  background: rgba(15, 23, 42, 0.85) !important;
+  border: 1px solid rgba(56, 189, 248, 0.32) !important;
+  color: #e0f2fe !important;
+}
+.cg-wq-btn:hover {
+  border-color: #38bdf8 !important;
+  background: rgba(14, 165, 233, 0.22) !important;
+}
+.cg-brain-thinking {
+  animation: cgBrainPulse 1.1s ease-in-out infinite;
+  border-color: rgba(253, 224, 71, 0.72) !important;
+  background: rgba(250, 204, 21, 0.16) !important;
+}
+@keyframes cgBrainPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.52; }
+}
+body.p5-hud input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.24);
+  outline: none;
+  cursor: pointer;
+}
+body.p5-hud input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 2px solid #f0f9ff;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+  cursor: pointer;
+}
+.cg-world-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  font-size: 11.5px;
+}
+.cg-world-side {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.cg-world-side .cg-phone-chassis {
+  width: 100%;
+  max-width: 380px;
+  margin: 0 auto;
+  height: 520px;
+}
+@media (max-width: 1180px) {
+  .cg-world-studio { grid-template-columns: 1fr; }
 }
